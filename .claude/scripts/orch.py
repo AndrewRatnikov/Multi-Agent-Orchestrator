@@ -20,7 +20,7 @@ Usage:
       the instruction's `stage`) or the user's answer (stage = `answer:<id>`).
       Parses the RESULT block, updates state, then prints the next instruction.
   orch.py resume <run_id> [--from <step>]
-      /resume-orchestration: checks the repo, archives what will be overwritten, sets
+      /resume-dev: checks the repo, archives what will be overwritten, sets
       the run going again from <step> (default: where it stopped), prints the first
       instruction. Runs without state.json (older runs) are imported from state.md.
   orch.py status <run_id>
@@ -243,7 +243,7 @@ def reviewer_blocked(r, stage, res):
     r.ctx.get("cite_retry", {}).pop(stage, None)
     r.report("[{}] BLOCKED — {}".format(stage, why))
     return r.stop("The {} couldn't do its review: {}\nReviewers read their inputs themselves and don't guess. Fix the "
-                  "cause, then `/resume-orchestration {} --from {}`.".format(AGENTS[stage], why, r.id, stage_step(stage)),
+                  "cause, then `/resume-dev {} --from {}`.".format(AGENTS[stage], why, r.id, stage_step(stage)),
                   "failed", "reviewer-blocked")
 
 
@@ -732,7 +732,7 @@ class Run:
                 else:
                     self.report("[{}] FAILED — RESULT block missing or malformed".format(stage))
                     self.stop("Stage {} returned no valid RESULT block (see {}). Stopping; resume with "
-                              "`/resume-orchestration {} --from {}` once it's sorted out."
+                              "`/resume-dev {} --from {}` once it's sorted out."
                               .format(stage, file, self.id, stage_step(stage)), "failed", "result-malformed")
             else:
                 RESULTS[stage](self, res)
@@ -838,7 +838,7 @@ class Run:
     def cap_stop(self, what, step, extra=""):
         return self.stop("{} retry cap reached (2/2). Human intervention required.\n"
                          "Review `runs/{}/report.md`{}, fix by hand or run:\n"
-                         "`/resume-orchestration {} --from {}`\n"
+                         "`/resume-dev {} --from {}`\n"
                          "Partial progress is already committed on `{}` in {} if you want to inspect it directly."
                          .format(what, self.id, extra, self.id, step, self.st["target_branch"], self.repo),
                          "failed", "retry-cap")
@@ -948,11 +948,11 @@ def needs_input(r, stage, res):
     if r.st.get("unattended"):
         return r.stop("Pipeline paused at **{}**: it has questions (runs/{}/questions-{}.md) and no one "
                       "is here to answer. Answer them in runs/{}/answers-{}.md, then "
-                      "`/resume-orchestration {} --from {}`.".format(stage, r.id, stage, r.id, stage, r.id,
+                      "`/resume-dev {} --from {}`.".format(stage, r.id, stage, r.id, stage, r.id,
                                                                     stage_step(stage)),
                       "paused", "awaiting_human_input")
     q = "The {} stage needs answers before it can continue:\n\n{}\n\n(Answer here, or later with " \
-        "`/resume-orchestration {} --from {}`.)".format(stage, read(qf), r.id, stage_step(stage))
+        "`/resume-dev {} --from {}`.)".format(stage, read(qf), r.id, stage_step(stage))
     return r.ask("questions:" + stage, q, pause="awaiting_human_input")
 
 
@@ -1057,7 +1057,7 @@ def res_architect(r, res):
     if not os.path.exists(r.path("plan.md")) or not tc or tc.upper() == "UNKNOWN":
         what = "plan.md is missing" if not os.path.exists(r.path("plan.md")) else "repo-digest.md's Test command is UNKNOWN"
         r.report("[architect] FAILED — DONE but {}".format(what))
-        return r.stop("The Architect said DONE but {}. Fix it, then `/resume-orchestration {} --from architect`."
+        return r.stop("The Architect said DONE but {}. Fix it, then `/resume-dev {} --from architect`."
                       .format(what, r.id), "failed", "missing-artifact")
     r.report("[architect] DONE — {}".format(res.get("summary", "")))
     r.ctx["contract_tail"] = res.get("_tail", "")
@@ -1069,7 +1069,7 @@ def architect_retry(r, violations, label):
     if r.st["architect_retries"] >= CAP:
         return r.stop("Contract validation retry cap reached (2/2). Human intervention required. "
                       "Violations:\n\n{}\n\nFix plan.md/contract.json by hand or "
-                      "`/resume-orchestration {} --from architect`.".format(violations, r.id),
+                      "`/resume-dev {} --from architect`.".format(violations, r.id),
                       "failed", "retry-cap")
     r.st["architect_retries"] += 1
     r.ctx.setdefault("feedback", {})["architect"] = (
@@ -1400,7 +1400,7 @@ def ph_tester_paths(r):
     if code == 3:
         r.report("[check-paths] ERROR — {}".format(out))
         return r.stop("plan.md has no Files changed table ({}). Resume from architect: "
-                      "`/resume-orchestration {} --from architect`.".format(out.strip(), r.id),
+                      "`/resume-dev {} --from architect`.".format(out.strip(), r.id),
                       "failed", "no-files-changed-table")
     return r.to_tester("[check-paths] FAIL — returning to Tester ({retry})\n\n" + out, out,
                        "Contract check", "Path check failed. Retrying Tester with the violations as feedback (attempt {n}/2)...",
@@ -1455,7 +1455,7 @@ def ph_4a(r):
         if code == 3:
             r.report("[check-contract] ERROR — {}".format(out))
             return r.stop("check-contract.py tests failed with a setup error:\n{}\n\nFix it, then "
-                          "`/resume-orchestration {} --from test-reviewer`.".format(out, r.id),
+                          "`/resume-dev {} --from test-reviewer`.".format(out, r.id),
                           "failed", "contract-check-error")
     else:
         code, out = r.call("check-contract.sh", r.id, r.repo)
@@ -1536,7 +1536,7 @@ def res_test_reviewer(r, res):
             r.report("[test-reviewer] FAIL with no cited failure after a retry\n{}".format(res["_raw"]))
             return r.stop("The test-reviewer rejected the tests twice without naming a test file or acceptance "
                           "criterion the orchestrator could check (see report.md). A person should look at "
-                          "runs/{}/tests/, then `/resume-orchestration {} --from test-reviewer` (review again) or "
+                          "runs/{}/tests/, then `/resume-dev {} --from test-reviewer` (review again) or "
                           "`--from tester`.".format(r.id, r.id), "failed", "result-malformed")
     r.ctx.get("cite_retry", {}).pop("test-reviewer", None)
     r.call("review-delta.py", r.id, r.repo, "mark", verdict)
@@ -1596,7 +1596,7 @@ def ph_coder_enter(r):
 def mismatch_stop(r, step="architect", why=""):
     what = ("The tests need correcting" if step == "tester" else "The Interface Contract needs correction")
     return r.stop("Pipeline paused: CONTRACT_MISMATCH detected. {}.{}\n"
-                  "Run: `/resume-orchestration {} --from {}`\nSee `runs/{}/report.md` for details.\n"
+                  "Run: `/resume-dev {} --from {}`\nSee `runs/{}/report.md` for details.\n"
                   "Whatever was already committed this pass is on `{}` in {}."
                   .format(what, " " + why if why else "", r.id, step, r.id, r.st["target_branch"], r.repo),
                   "paused", "contract-mismatch")
@@ -1646,13 +1646,13 @@ def ans_triage(r, qid, text):
         return None
     if choice == "criterion":
         return r.stop("Stopped so you can fix the acceptance criterion. Edit runs/{id}/prd.md{note}, then "
-                      "`/resume-orchestration {id} --from architect` (the plan, tests and code follow from the PRD). "
+                      "`/resume-dev {id} --from architect` (the plan, tests and code follow from the PRD). "
                       "Partial work is committed on `{b}` in {repo}."
                       .format(id=r.id, note=" (your note: {})".format(hint) if hint else "",
                               b=r.st["target_branch"], repo=r.repo), "paused", "criterion-disputed")
     if choice == "plan":
         return r.stop("Stopped for the Architect: the plan or Interface Contract is wrong{}. Fix runs/{id}/plan.md and "
-                      "contract.json, or let the Architect redo them: `/resume-orchestration {id} --from architect`."
+                      "contract.json, or let the Architect redo them: `/resume-dev {id} --from architect`."
                       .format(" ({})".format(hint) if hint else "", id=r.id), "paused", "contract-disputed")
     return r.cap_stop(tri["what"], stage, " for the feedback" if stage == "tester" else " for the failure output")
 
@@ -1813,7 +1813,7 @@ def ph_5b(r):
     if "TESTS_MODIFIED_AFTER_REVIEW" in out:
         r.report("[check-contract --code] FAIL — TESTS_MODIFIED_AFTER_REVIEW\n\n" + out)
         return r.stop("Tests were modified after the test-reviewer approved them. This requires human review — "
-                      "run `/resume-orchestration {} --from tester` once you've decided how to proceed.\n"
+                      "run `/resume-dev {} --from tester` once you've decided how to proceed.\n"
                       "Whatever was already committed this pass is on `{}` in {}."
                       .format(r.id, r.st["target_branch"], r.repo), "failed", "tests-modified-after-review")
     n = len([l for l in out.splitlines() if l.strip()])
@@ -1872,7 +1872,7 @@ def ph_sandbox(r):
         hint = "\n\nThe Test command in runs/{}/repo-digest.md is invalid: fix that section, not the code.".format(r.id)
     return r.stop("The sandbox environment is broken (run-tests.sh exit {}). This is not a test verdict.\n\n{}{}\n\n"
                   "Whatever was already committed is on `{}` in {}, untouched by this failure — only the "
-                  "disposable sandbox worktree is affected. Resume with `/resume-orchestration {} --from sandbox`."
+                  "disposable sandbox worktree is affected. Resume with `/resume-dev {} --from sandbox`."
                   .format(code, entry.strip() or out[-3000:], hint, r.st["target_branch"], r.repo, r.id),
                   "failed", "sandbox-infrastructure-error")
 
@@ -1936,14 +1936,14 @@ def ph_verify(r):
         nofile = summ.get("failed_steps_without_file_info") or []
         if r.st["verify_retries"] >= CAP:
             return r.stop("Verify retry cap reached (2/2). Human intervention required.\n\n{}\n\nSee `runs/{}/verify.md`. "
-                          "Fix by hand and `/resume-orchestration {} --from verify`, or resume from tester/coder."
+                          "Fix by hand and `/resume-dev {} --from verify`, or resume from tester/coder."
                           .format(table, r.id, r.id), "failed", "retry-cap")
         tester_files = {f: v for f, v in by_file.items() if is_tester_file(r, f)}
         coder_files = {f: v for f, v in by_file.items() if f not in tester_files}
         if not tester_files and not coder_files and not nofile:
             r.report("[verify] FAIL — no file or step to route the failure to")
             return r.stop("Verify failed, but its summary names no file and no failed step, so there's no one to "
-                          "route it to. See `runs/{}/verify.md`; fix by hand and `/resume-orchestration {} --from verify`."
+                          "route it to. See `runs/{}/verify.md`; fix by hand and `/resume-dev {} --from verify`."
                           .format(r.id, r.id), "failed", "verify-unroutable")
         r.st["verify_retries"] += 1
         vr = r.st["verify_retries"]
@@ -1976,11 +1976,11 @@ def ph_verify(r):
         r.ctx["not_verified"] = summ.get("not_verified") or []
         if r.st.get("unattended"):
             return r.stop("Verify is INCOMPLETE: required checks couldn't run.\n\n{}\n\nStart Docker (or export "
-                          "VERIFY_DATABASE_URL) and `/resume-orchestration {} --from verify`.".format(nv, r.id),
+                          "VERIFY_DATABASE_URL) and `/resume-dev {} --from verify`.".format(nv, r.id),
                           "paused", "verify-incomplete")
         return r.ask("verify-accept", "Verify is INCOMPLETE: nothing failed, but required checks couldn't run "
                      "(usually: no Docker).\n\n{}\n\nStart Docker (or export VERIFY_DATABASE_URL pointing at a local "
-                     "throwaway Postgres) and resume with `/resume-orchestration {} --from verify`, or accept the "
+                     "throwaway Postgres) and resume with `/resume-dev {} --from verify`, or accept the "
                      "gap and continue.".format(nv, r.id),
                      ["Stop; I'll resume with --from verify", "Accept the gap and continue"],
                      pause="verify-incomplete")
@@ -1996,7 +1996,7 @@ def ans_verify_accept(r, qid, text):
         r.set(step="render")
         r.st["phase"] = "render"
     else:
-        r.stop("Paused at verify (INCOMPLETE). Resume with `/resume-orchestration {} --from verify`.".format(r.id),
+        r.stop("Paused at verify (INCOMPLETE). Resume with `/resume-dev {} --from verify`.".format(r.id),
                "paused", "verify-incomplete")
 
 
@@ -2019,10 +2019,10 @@ def ph_render(r):
     if code == 1:
         r.ctx["render_reasons"] = reason
         if r.st.get("unattended"):
-            return r.stop("Render capture INCOMPLETE: {}\nFix the cause and `/resume-orchestration {} --from render`."
+            return r.stop("Render capture INCOMPLETE: {}\nFix the cause and `/resume-dev {} --from render`."
                           .format(reason, r.id), "paused", "render-incomplete")
         return r.ask("render-accept", "Render capture is INCOMPLETE: {}\n\nFix the cause and resume with "
-                     "`/resume-orchestration {} --from render`, or accept the gap and continue.".format(reason, r.id),
+                     "`/resume-dev {} --from render`, or accept the gap and continue.".format(reason, r.id),
                      ["Stop; I'll resume with --from render", "Accept the gap and continue"],
                      pause="render-incomplete")
     if code != 0:
@@ -2030,7 +2030,7 @@ def ph_render(r):
         r.ctx["render_outcome"] = "ERROR ({})".format(reason)
         r.report("[render] ERROR — {}".format(reason))
         return r.stop("Render capture hit an infrastructure error (exit {}): {}\nDev-server logs: runs/{}/render/logs/\n"
-                      "Fix the cause and `/resume-orchestration {} --from render`, or continue without a render review "
+                      "Fix the cause and `/resume-dev {} --from render`, or continue without a render review "
                       "with `--from adr` (the summary will say the pages were not reviewed)."
                       .format(code, reason, r.id, r.id), "failed", "render-infrastructure-error")
     if r.st["render_retries"] > 0 and os.path.exists(r.path("render-review.md")):
@@ -2046,7 +2046,7 @@ def ans_render_accept(r, qid, text):
         r.set(step="adr")
         r.st["phase"] = "adr"
     else:
-        r.stop("Paused at render (INCOMPLETE). Resume with `/resume-orchestration {} --from render`.".format(r.id),
+        r.stop("Paused at render (INCOMPLETE). Resume with `/resume-dev {} --from render`.".format(r.id),
                "paused", "render-incomplete")
 
 
@@ -2081,7 +2081,7 @@ def res_render_reviewer(r, res):
     if rr >= CAP:
         return r.stop("Render-review retry cap reached (2/2). Human intervention required.\n\nBlocking:\n{}\n\n"
                       "See `runs/{}/render-review.md` and the screenshots in `runs/{}/render/`. Fix by hand and run "
-                      "`/resume-orchestration {} --from render`, or resume from coder."
+                      "`/resume-dev {} --from render`, or resume from coder."
                       .format("\n".join("- " + b for b in blocking), r.id, r.id, r.id), "failed", "retry-cap")
     rr += 1
     r.st["render_retries"] = rr
@@ -2226,7 +2226,7 @@ def ph_done(r):
     ctx["final_render"] = render_line(r, render)
     ctx["final_verify"] = vmd
     followup = ("Stage 7 gotchas: if this run surfaced a gotcha worth remembering, route it as "
-                "run-orchestration.md 'Stage 7: gotchas' says (target-repo rule → commit `docs(rules): …` with "
+                "run-dev.md 'Stage 7: gotchas' says (target-repo rule → commit `docs(rules): …` with "
                 "body `Run: {id}` on {br}; pipeline gotcha → memory.md `## Pipeline gotchas`). Skip if nothing "
                 "new was learned. Then run `then`: it opens the pull request, which includes that commit."
                 ).format(id=r.id, br=br)

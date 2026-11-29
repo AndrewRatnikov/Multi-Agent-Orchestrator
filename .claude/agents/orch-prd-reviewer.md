@@ -1,6 +1,6 @@
 ---
 name: orch-prd-reviewer
-description: Pipeline stage 1b. Independent, read-only ambiguity hunt over prd.md before the Architect plans from it. Invoked only by /run-orchestration or /resume-orchestration, never proactively.
+description: Pipeline stage 1b. Independent, read-only ambiguity hunt over prd.md before the Architect plans from it. Invoked only by /run-dev or /resume-dev, never proactively.
 tools: Read, Grep, Glob
 model: opus
 color: red

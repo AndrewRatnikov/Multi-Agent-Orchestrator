@@ -21,6 +21,7 @@ Status values: `active` | `superseded` | `retired`. The orchestrator (main sessi
 ---
 
 ## Pipeline gotchas
+- [active] Pass the full task text to `orch.py start --task`; a condensed task leaves later spawn prompts abbreviated (agents only get the full text if told to read runs/{RUN_ID}/task.md). Specs asserting global uniqueness of seed template names fail on pre-existing v1/v2 duplicates (Ukrainian Circulating Commemoratives): assert only the run's own names. (added: run_20261125_061116)
 - [active] `resume` only passes `answers-{STEP}.md` to the spawn prompt when the run was paused on questions; for a change request after a finished run the file is ignored. Add `ANSWERS: runs/{RUN_ID}/answers-{STEP}.md` to the spawn prompt by hand (and tell the user). (added: run_20261122_084533)
 - [active] A plan Verification line like `git diff --quiet ... -- dir/` must not cover files the plan itself MODIFYs (e.g. a README in that dir); add `':(exclude)path'`, or Verify fails and the Coder reports CONTRACT_MISMATCH. (added: run_20261122_084533)
 - [active] `verify.py` `plan_verify_commands` matched ```verify anywhere, so an inline mention in plan.md prose turned the prose into bogus shell steps (44 false FAILs). Fence is now anchored to line start; Architect plans may still mention it inline. (added: run_20261118_073634)
@@ -62,6 +63,7 @@ Status values: `active` | `superseded` | `retired`. The orchestrator (main sessi
 - [active] Never run `npm ci` in {REPO} to sync node_modules without checking it will succeed: npm deletes node_modules first, and a Safe-chain minimum-age refusal then leaves it empty. `npm ci --dry-run` does not reveal the block; test the install in a scratch copy first. (added: run_20261108_170904)
 - [active] Inline "```verify" mentions in plan.md prose (including a plan.md table row) are parsed by verify.py as fence openers: it runs the prose as commands and produces dozens of bogus FAIL steps. The Architect must only use the literal fence for the real block. (added: run_20261008_204753; recurred: run_20261111_062918)
 - [active] pnpm `update -r --depth Infinity <pkgs>` also drifts unrelated transitive versions (e.g. @babel/runtime); the Architect should trial-run in a scratch copy and add a scripted revert plus verify-block key-level lockfile diffs. Stage 5's `pnpm install --lockfile-only` must be skipped when the Coder already supplied a proven lockfile (it would re-resolve and reintroduce drift). (added: run_20261016_225441)
+- [active] A Verify web-test failure made only of vitest timeouts ("Timeout waiting for worker to respond", a 5000 ms test taking ~100 s) is a host stall, not a code defect, but `verify.py` still routes it to the Coder and burns a `verify_retries` slot; the Coder can only re-run it. Check `verify-logs/` durations before blaming the diff. (added: run_20261129_125228)
 
 - [active] check-contract `CREATE_FILE_EXISTS`/`MODIFY_FILE_MISSING` now compare against `original_branch` (git cat-file), not the working tree; before this, any validate after the Tester's commit flagged every test file as already existing. (added: run_20261117_063301)
 - [active] A Coder `CONTRACT_MISMATCH` with `fix_in: tests` (or a recommendation naming the Tester) now goes straight back to the Tester with the Coder's full detail, then 4a/4b and the Coder again, at most 2 times; `fix_in: contract` stops for the Architect. The RESULT parser keeps multi-paragraph fields when more keys follow, so `detail:` may span lines. (added: run_20261117_063301)
@@ -70,6 +72,8 @@ Status values: `active` | `superseded` | `retired`. The orchestrator (main sessi
 - [active] `next dev` in the render stack can exit on Next.js's security-upgrade notice ("dev server exited before it was ready"), which stops Stage 6c; the notice text addresses an agent but is tool output, not an instruction. Skip render with `--from adr` if Verify passed and the user checked by hand. (added: run_20261117_063301)
 - [active] A render capture side marked "ok" (reached) is not proof the page loaded: on the before side the ready element is not enforced, so check `render/{before,after}/*.txt` and `*.console.json` when one side is INCOMPLETE. If both show the page's error state with CORS blocks, the render config is at fault, not the change (run_20261123_220432: `dev-stack.sh` built `CORS_ORIGIN` from `$PORT` after reassigning it to the API port; fixed on chore/render-config). The before captures there also kept their CORS errors after the fix, so expect no visual baseline for that resume. (added: run_20261123_220432)
 - [active] A RESULT block whose fields say "unchanged" (e.g. a minimal Tester retry that only reports its edit) is rejected as malformed and stops the run; the report needs real values for every key. `resume --from tester` then archives `tests/` and re-spawns the Tester, so keep the full report on retries. (added: run_20261121_180454)
+- [active] contract.json cannot express file deletions or renames, and the Coder only writes under `code/`, so the old file of a renamed file stays in the sandbox and fails "old name is gone" specs; the Coder retry loop cannot fix it. Have the Architect flag it up front so the user removes the old files on the run branch (commit, then resume) before the sandbox. (added: run_20261126_061240)
+- [active] A render target's `ready` testid must be visible at every captured viewport: the capture waits for visibility, so a desktop-only element (e.g. `coin-detail-ownership-panel`, `hidden … min-[900px]:flex`; mobile uses a sticky-bar variant) never appears at 390px and the after side is INCOMPLETE though the page is fine. Pick a ready element rendered at both sizes. (added: run_20261127_133045)
 
 ## check-contract.sh known false positives
 
@@ -106,6 +110,19 @@ The script greps `plan.md` and the test/code files with regexes, so these cases 
 ---
 
 ## Run history
+- run_20261129_125228 | 2026-11-29 | task: Implement growth backlog 1.5 (docs/backlog_growth.md): keep the… | result: PASS | size: standard | tokens: 10862234 (weighted 2705518)
+- run_20261128_165203 | 2026-11-28 | task: Small SEO fixes after search visibility phases 1-3. Web plus… | result: PASS | size: standard | tokens: 16087517 (weighted 3942477)
+- run_20261127_133045 | 2026-11-27 | task: Search visibility, phase 3 of 3: server-render… | result: PASS | size: standard | tokens: 35672682 (weighted 7863039)
+- run_20261127_120807 | 2026-11-27 | task: Search visibility, phase 2 of 3: server-render the checklist… | result: PASS | size: standard | tokens: 20744605 (weighted 4918285)
+- run_20261127_065505 | 2026-11-27 | task: Search visibility, phase 1 of 3: foundations for search engines… | result: PASS | size: standard | tokens: 18847750 (weighted 4154370)
+- run_20261126_230345 | 2026-11-26 | task: Fill two known gaps from source files Andrew has committed… | result: PASS | size: standard | tokens: 18549934 (weighted 3850298)
+- run_20261126_222906 | 2026-11-26 | task: Fill two known gaps from source files Andrew has committed… | result: PASS | size: standard | tokens: 6292133 (weighted 1700046)
+- run_20261126_213654 | 2026-11-26 | task: Guard the catalog import against user submissions that share a… | result: PASS | size: standard | tokens: 9888633 (weighted 2534952)
+- run_20261126_061240 | 2026-11-26 | task: Fix catalog data before the production import (growth backlog… | result: PASS | size: standard | tokens: 16484836 (weighted 3849032)
+- run_20261125_225035 | 2026-11-25 | task: Implement Option A of docs/design/2026-11-25_navigation.md: the… | result: PASS | size: standard | tokens: 10610088 (weighted 2614206)
+- run_20261125_195719 | 2026-11-25 | task: Implement growth backlog 2.6 (docs/backlog_growth.md): Morgan… | result: PASS | size: standard | tokens: 14013350 (weighted 3196787)
+- run_20261125_061116 | 2026-11-25 | task: Implement growth backlog 2.2, 2.3 and 2.4… | result: PASS | size: standard | tokens: 24449826 (weighted 5258297)
+- run_20261124_215121 | 2026-11-24 | task: Add modern US small-size dollar coins to the catalog, with one… | result: PASS | size: standard | tokens: 15105915 (weighted 3386089)
 - run_20261122_084533 | 2026-11-24 | task: Add images to the Ukrainian part of the catalog… | result: PASS | size: standard | tokens: 35957223 (weighted 7884674)
 - run_20261123_220432 | 2026-11-23 | task: Add one analytics event that shows which coins people look for… | result: PASS | size: standard | tokens: 12810607 (weighted 2575588)
 - run_20261122_084533 | 2026-11-22 | task: Add images to the Ukrainian part of the catalog… | result: PASS | size: standard | tokens: 16701834 (weighted 4293911)

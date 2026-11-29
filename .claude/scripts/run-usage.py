@@ -11,8 +11,8 @@ if that is set). This script finds the calls that belong to RUN_ID and adds them
   * Subagent stages: transcripts whose first prompt contains "RUN_ID: <RUN_ID>"
     (the orchestrator's spawn prompt). The stage name comes from the prompt's
     "STAGE:" line, else from the parent's Agent/Task call (subagent_type).
-  * Orchestrator: the main-thread calls of every /run-orchestration or
-    /resume-orchestration invocation that mentions RUN_ID, or that spawned one of
+  * Orchestrator: the main-thread calls of every /run-dev or /resume-dev
+    (formerly /run-orchestration, /resume-orchestration) invocation that mentions RUN_ID, or that spawned one of
     its subagents. Other conversations that merely mention the run are ignored.
 
 It works for past runs too, as long as their transcripts still exist (Claude Code
@@ -31,7 +31,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ORCH_ROOT = Path(__file__).resolve().parents[2]
-ORCH_COMMANDS = {"run-orchestration", "resume-orchestration"}
+ORCH_COMMANDS = {"run-dev", "resume-dev",
+                 "run-orchestration", "resume-orchestration"}  # old names: older transcripts
 COMMAND_RE = re.compile(r"<command-name>\s*/?([\w:.-]+)\s*</command-name>")
 AGENT_TOOLS = {"Task", "Agent"}
 

@@ -1,6 +1,6 @@
 ---
 name: orch-product
-description: Pipeline stage 1. Turns a raw task into runs/{RUN_ID}/prd.md. Invoked only by /run-orchestration or /resume-orchestration, never proactively.
+description: Pipeline stage 1. Turns a raw task into runs/{RUN_ID}/prd.md. Invoked only by /run-dev or /resume-dev, never proactively.
 tools: Read, Grep, Glob, Write
 model: sonnet
 color: blue

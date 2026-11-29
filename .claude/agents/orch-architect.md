@@ -1,6 +1,6 @@
 ---
 name: orch-architect
-description: Pipeline stage 2. Turns prd.md into plan.md with the Interface Contract, grounded in the real repo. Invoked only by /run-orchestration or /resume-orchestration, never proactively.
+description: Pipeline stage 2. Turns prd.md into plan.md with the Interface Contract, grounded in the real repo. Invoked only by /run-dev or /resume-dev, never proactively.
 tools: Read, Grep, Glob, Bash, Write, Edit
 model: opus
 color: purple

@@ -1,4 +1,4 @@
-# Run Orchestration Pipeline
+# Run Dev Pipeline
 
 You are the master orchestrator for the AI dev pipeline: a spec-driven, test-first pipeline that
 turns an idea into a tested, validated branch. The pipeline's control flow lives in
@@ -66,7 +66,7 @@ Every `orch.py` call prints one JSON instruction. First show the user its `say` 
 - **`ask`**: ask the user `question`. With `options`, use AskUserQuestion with those options
   (the user can always answer in their own words). Write their answer verbatim to `answer_file`,
   then run `then`. Never answer on the user's behalf. If they don't answer in this session, stop:
-  the run stays paused and `/resume-orchestration {RUN_ID}` asks again.
+  the run stays paused and `/resume-dev {RUN_ID}` asks again.
 - **`do`**: a small task for you (e.g. trim the repo digest). Do it, then run `then`.
 - **`continue`**: a long mechanical step just finished. Run `then`.
 - **`stop`**: show `message` to the user and end.
@@ -107,7 +107,7 @@ a usage error (usually a result handed to the wrong stage), exit 3 an internal e
 
 Retry caps are 2 per counter (`retry_count`, `architect_retries`, `verify_retries`,
 `render_retries`, `render_setup_retries`). A small run escalates to standard on its first
-trouble. Every cap, pause and stop names the `/resume-orchestration` command to continue with.
+trouble. Every cap, pause and stop names the `/resume-dev` command to continue with.
 
 **Escalation ladder (Tester and Coder).** The last automatic retry runs on Opus at effort `xhigh`
 (the spawn's `model` / `effort`). When the cap is reached, `orch.py` asks the user to triage

@@ -1,7 +1,7 @@
 # Render setup procedure
 
 Used by `/setup-render` (and, inside a pipeline run, carried out by `orch.py` itself). Moved here
-unchanged from `run-orchestration.md` when the pipeline's control flow moved into `.claude/scripts/orch.py`.
+unchanged from the run command (now `run-dev.md`) when the pipeline's control flow moved into `.claude/scripts/orch.py`.
 
 To run a subagent here: spawn it with the Agent tool (`subagent_type: "orch-render-setup"`) and this
 prompt, filling in only the lines that apply, then parse the `## RESULT` block at the end of its report

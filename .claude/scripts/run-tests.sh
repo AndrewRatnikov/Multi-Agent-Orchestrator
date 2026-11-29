@@ -345,7 +345,7 @@ echo "Result written to $REPORT"
 # ── Step 8: Write result tag to state.md ──────────────────────────────────────
 STATE_FILE="$RUN_DIR/state.md"
 if [ -f "$STATE_FILE" ]; then
-  # Update last_artifact and timestamp; caller (run-orchestration) handles step/status update
+  # Update last_artifact and timestamp; caller (run-dev) handles step/status update
   sed -i.bak "s|^last_artifact:.*|last_artifact: runs/$RUN_ID/code/|" "$STATE_FILE"
   sed -i.bak "s|^timestamp:.*|timestamp: $TIMESTAMP|" "$STATE_FILE"
   rm -f "$STATE_FILE.bak"
@@ -354,7 +354,7 @@ fi
 # Cleanup happens via trap
 echo "Sandbox cleaned up."
 
-# Exit with the classified code so run-orchestration can branch on it
+# Exit with the classified code so run-dev can branch on it
 case "$RESULT" in
   PASS)    exit 0 ;;
   FAIL)    exit 1 ;;

@@ -524,7 +524,7 @@ def main():
             for cmd in plan_verify_commands(run_dir):
                 if re.sub(r"\s+", " ", cmd).strip() in standard:
                     continue  # already a standard step; don't run it twice
-                steps.append({"name": "plan: " + cmd[:60], "run": cmd, "plan": True})
+                steps.append({"name": "plan: " + (cmd if len(cmd) <= 60 else cmd[:59] + "\u2026"), "run": cmd, "plan": True})
 
             mig_dir = (config.get("migrations") or {}).get("dir")
             if mig_dir:
@@ -610,7 +610,7 @@ def main():
     md += ["| # | Step | Result | Time | Log |", "|---|------|--------|------|-----|"]
     for r in all_results:
         res = r["status"] + (" ({})".format(r["reason"]) if r.get("reason") else "")
-        cell = lambda s: str(s).replace("|", "\\|")
+        cell = lambda s: str(s).replace("|", "\uff5c")  # fullwidth bar: a backslash-escaped | still splits the row in renderers that don't support the escape
         md.append("| {} | {} | {} | {:.0f}s | {} |".format(r.get("index", "-"), cell(r["name"]), cell(res), r["secs"], rel(r.get("log"))))
     md.append("")
     if baseline_note:

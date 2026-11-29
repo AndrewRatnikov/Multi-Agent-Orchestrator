@@ -5,7 +5,7 @@ A spec-driven, test-first multi-agent pipeline for Claude Code. Hand it an idea 
 ## How it works
 
 ```
-/run-orchestration "add a Budget Summary card component"
+/run-dev "add a Budget Summary card component"
 ```
 
 The pipeline runs sequentially, with a review gate after each stage. Each LLM stage is its own subagent (`.claude/agents/orch-*.md`) with a fresh context, its own model and tool limits, and a hook that only lets it write into its own artifact folder. The control flow is a deterministic driver, `.claude/scripts/orch.py`: it runs every mechanical step, owns state (`runs/<id>/state.json`, rendered to `state.md`), retry counters, escalation, routing and git, and tells the main session one thing at a time (spawn this agent, ask this question, stop). The main session only loops: `orch.py next`, do it, `orch.py result`.
@@ -45,7 +45,7 @@ BLOCKING findings (e.g. the same figures shown twice) go back to the Coder, capp
 NOTEs only go into the report. How to get past sign-in is per-repo: a `render` section in
 the target's `.claude/verify.json` plus a hook under `.claude/render/`, both read from the
 original branch. A repo without that config ends as **SKIPPED**, never PASS, and the final
-summary says so in one line, with the reason. `/resume-orchestration <id> --from render` re-runs
+summary says so in one line, with the reason. `/resume-dev <id> --from render` re-runs
 just this stage.
 
 A run that changes UI can't skip the review by declaring nothing. If any coder-owned file in
@@ -119,7 +119,7 @@ A failed stage stops the run and writes a report, and whatever was committed so 
 stays right there on the branch for you to inspect. You can resume from any step:
 
 ```
-/resume-orchestration run_20260626_143022 --from coder
+/resume-dev run_20260626_143022 --from coder
 ```
 
 For changes made outside the pipeline (dependency updates, config tweaks, quick fixes),
@@ -177,7 +177,7 @@ Full design rationale: [`agent-orchestrator-overview.md`](./agent-orchestrator-o
 ```
 .claude/
   agents/          # orch-product, orch-prd-reviewer, orch-architect, orch-render-setup, orch-tester, orch-test-reviewer, orch-coder, orch-render-reviewer, orch-adr-writer
-  commands/        # /run-orchestration, /resume-orchestration, /verify-branch, /setup-render
+  commands/        # /run-dev, /resume-dev, /verify-branch, /setup-render
   render-tools/    # pinned Playwright for render-capture.mjs (orchestrator side only)
   procedures/      # render-setup.md (used by /setup-render)
   scripts/         # orch.py (the pipeline driver; tests in scripts/tests/), repo-digest.sh, check-contract.sh, check-paths.py, autofix.py, run-tests.sh, sandbox-timeout.py, verify.py, render-capture.mjs, render-config.py, run-usage.py, seed-code.py, coder-slices.py, commit-code.py, regen.py, review-delta.py, guard-writes.sh

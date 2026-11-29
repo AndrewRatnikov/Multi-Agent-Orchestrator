@@ -1,6 +1,6 @@
 ---
 name: orch-tester
-description: Pipeline stage 3. Writes tests into runs/{RUN_ID}/tests/ strictly against the Interface Contract, before any implementation exists. Invoked only by /run-orchestration or /resume-orchestration, never proactively.
+description: Pipeline stage 3. Writes tests into runs/{RUN_ID}/tests/ strictly against the Interface Contract, before any implementation exists. Invoked only by /run-dev or /resume-dev, never proactively.
 tools: Read, Grep, Glob, Write, Edit
 model: sonnet
 color: yellow

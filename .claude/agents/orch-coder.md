@@ -1,6 +1,6 @@
 ---
 name: orch-coder
-description: Pipeline stage 5. Writes implementation into runs/{RUN_ID}/code/ that makes the reviewed tests pass, following the Interface Contract. Invoked only by /run-orchestration or /resume-orchestration, never proactively.
+description: Pipeline stage 5. Writes implementation into runs/{RUN_ID}/code/ that makes the reviewed tests pass, following the Interface Contract. Invoked only by /run-dev or /resume-dev, never proactively.
 tools: Read, Grep, Glob, Write, Edit, Bash
 model: opus
 color: green

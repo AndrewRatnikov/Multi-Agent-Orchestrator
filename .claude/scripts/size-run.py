@@ -6,7 +6,7 @@ Runs right after the Architect (Stage 2), when contract.json says exactly what t
 run will touch. A small run keeps every mechanical gate (contract checks, sandbox,
 Verify, render review) and only trims the LLM stages: no LLM Test-Reviewer, and
 Sonnet instead of Opus for the Tester and Coder. Any trouble later escalates it
-back to standard (run-orchestration.md, "Run size").
+back to standard (run-dev.md, "Run size").
 
 Usage:
   size-run.py <run_id> <repo>
@@ -30,7 +30,7 @@ its own sizing):
 `sensitive_paths` is added to the built-in defaults, not a replacement. A pattern
 without "/" matches a file name anywhere; `**/` at the start also matches at the root.
 
-`size_override: small|full` in state.md (from `--size` on /run-orchestration) wins
+`size_override: small|full` in state.md (from `--size` on /run-dev) wins
 over the rules; the reasons are still printed so the report shows what was overridden.
 
 Output: `size: small|standard`, then one `- reason` per line.

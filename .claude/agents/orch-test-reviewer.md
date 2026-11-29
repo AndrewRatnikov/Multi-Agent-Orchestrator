@@ -1,6 +1,6 @@
 ---
 name: orch-test-reviewer
-description: Pipeline stage 4b. Independent, read-only review of the Tester's tests for assertion quality and coverage. Invoked only by /run-orchestration or /resume-orchestration, never proactively.
+description: Pipeline stage 4b. Independent, read-only review of the Tester's tests for assertion quality and coverage. Invoked only by /run-dev or /resume-dev, never proactively.
 tools: Read, Grep, Glob
 model: opus
 color: red

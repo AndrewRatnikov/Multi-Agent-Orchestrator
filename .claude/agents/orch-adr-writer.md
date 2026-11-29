@@ -1,6 +1,6 @@
 ---
 name: orch-adr-writer
-description: Pipeline stage 6d. Turns the decisions a run actually shipped into Architecture Decision Records for the target repo's docs/adr/, marks the ADRs they supersede, and reports docs that are now out of date. Invoked only by /run-orchestration or /resume-orchestration, never proactively.
+description: Pipeline stage 6d. Turns the decisions a run actually shipped into Architecture Decision Records for the target repo's docs/adr/, marks the ADRs they supersede, and reports docs that are now out of date. Invoked only by /run-dev or /resume-dev, never proactively.
 tools: Read, Grep, Glob, Bash, Write, Edit
 model: sonnet
 color: cyan

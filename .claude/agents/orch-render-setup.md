@@ -1,6 +1,6 @@
 ---
 name: orch-render-setup
-description: Pipeline stage 2b and /setup-render. Writes a target repo's render-review config (the `render` section of .claude/verify.json, .claude/launch.json, a sign-in/seed hook under .claude/render/) into the run folder, for the orchestrator to commit on a separate branch and smoke-test. Invoked only by /run-orchestration, /resume-orchestration or /setup-render, never proactively.
+description: Pipeline stage 2b and /setup-render. Writes a target repo's render-review config (the `render` section of .claude/verify.json, .claude/launch.json, a sign-in/seed hook under .claude/render/) into the run folder, for the orchestrator to commit on a separate branch and smoke-test. Invoked only by /run-dev, /resume-dev or /setup-render, never proactively.
 tools: Read, Grep, Glob, Write, Edit, Bash
 model: opus
 color: cyan

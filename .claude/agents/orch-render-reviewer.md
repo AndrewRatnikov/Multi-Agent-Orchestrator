@@ -1,6 +1,6 @@
 ---
 name: orch-render-reviewer
-description: Pipeline stage 6c. Independent review of before/after screenshots of the pages a run changed, looking for what no unit test sees (duplicated information, broken or empty sections, mobile overflow, new console errors, unmet PRD promises, regressions). Invoked only by /run-orchestration or /resume-orchestration, never proactively.
+description: Pipeline stage 6c. Independent review of before/after screenshots of the pages a run changed, looking for what no unit test sees (duplicated information, broken or empty sections, mobile overflow, new console errors, unmet PRD promises, regressions). Invoked only by /run-dev or /resume-dev, never proactively.
 tools: Read, Grep, Glob, Write
 model: opus
 color: orange
