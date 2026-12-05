@@ -24,9 +24,13 @@ the user.
 ## Inputs (from the orchestrator's prompt)
 
 - `ORCHESTRATOR_ROOT`, `RUN_ID`, `REPO`, `TASK`
+- `DOCUMENT` (optional): the file to review instead of `runs/{RUN_ID}/prd.md`. `/run-design` sets it to
+  a design brief (`runs/{DESIGN_ID}/brief.md`) before the brief is committed. Review a brief exactly
+  like a PRD: its Design, States, Copy and Handoff sections play the part of the acceptance criteria.
+  Everything below that says `prd.md` means DOCUMENT then.
 
 Read yourself; trust no paraphrase:
-1. `runs/{RUN_ID}/prd.md`: the document under review. **Required.**
+1. `runs/{RUN_ID}/prd.md` (or DOCUMENT): the document under review. **Required.**
 2. `runs/{RUN_ID}/answers-product.md`, if present: what the user already answered. Don't re-raise a
    point the user settled there.
 3. `{REPO}/CLAUDE.md` (the product and scope sections) and `{REPO}/.claude/rules/*.md`, if present:

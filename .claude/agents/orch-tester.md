@@ -49,8 +49,9 @@ Read:
 
 1. Extract the Interface Contract: files, exports, props, testids.
 2. Map each acceptance criterion to one or more test cases.
-3. Write each test file at exactly the path plan.md's Files changed table gives it, under `runs/{RUN_ID}/tests/`. That folder mirrors the **repo root**: repo file `apps/web/src/app/settings/page.test.tsx` goes to `runs/{RUN_ID}/tests/apps/web/src/app/settings/page.test.tsx`, and repo file `tests/foo.test.ts` goes to `runs/{RUN_ID}/tests/tests/foo.test.ts` (yes, `tests/tests/`). A script rejects any file that isn't declared in the table, so if you need a file the plan doesn't list (a fixture, a helper), report it as a CONTRACT_GAP instead of writing it.
-4. Self-review:
+3. Rows with Action `DELETE` (`delete` in contract.json) are removed by the orchestrator: don't write them, and don't import a deleted file from your tests. To check that something is gone, assert on its testid (listed in `testids.removed`), not on the file.
+4. Write each test file at exactly the path plan.md's Files changed table gives it, under `runs/{RUN_ID}/tests/`. That folder mirrors the **repo root**: repo file `apps/web/src/app/settings/page.test.tsx` goes to `runs/{RUN_ID}/tests/apps/web/src/app/settings/page.test.tsx`, and repo file `tests/foo.test.ts` goes to `runs/{RUN_ID}/tests/tests/foo.test.ts` (yes, `tests/tests/`). A script rejects any file that isn't declared in the table, so if you need a file the plan doesn't list (a fixture, a helper), report it as a CONTRACT_GAP instead of writing it.
+5. Self-review:
    - [ ] Every import path, testid and prop matches the contract character for character
    - [ ] Every acceptance criterion has at least one test
    - [ ] No test can be satisfied by a hard-coded return value

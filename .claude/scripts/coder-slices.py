@@ -131,7 +131,9 @@ def plan(run_id, repo):
         generated = {e["path"] for e in json.load(open(gpath)).get("files") or []}
     entries = []
     for e in json.load(open(contract)).get("files", []):
-        if isinstance(e, dict) and e.get("owner") == "coder" and e.get("path") and e["path"] not in generated:
+        # deletes aren't the Coder's work: commit-code.py removes them
+        if isinstance(e, dict) and e.get("owner") == "coder" and e.get("path") and e["path"] not in generated \
+                and e.get("action") != "delete":
             entry = {"path": e["path"], "action": e.get("action", "modify")}
             entry["kb"] = size_kb(run_dir, repo, entry)
             entries.append(entry)

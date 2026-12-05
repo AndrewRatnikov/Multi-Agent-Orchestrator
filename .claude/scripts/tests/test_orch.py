@@ -812,6 +812,22 @@ def test_tester_not_spawned_when_contract_has_no_tester_files(env):
     assert (env.root / "runs" / env.id / "tests").is_dir()
 
 
+def test_tester_deletes_need_no_tester_and_are_removed_in_the_tests_commit(env):
+    (env.repo / "tests").mkdir()
+    (env.repo / "tests" / "old.test.js").write_text("it('old', () => {})\n")
+    sh("git", "add", "-A", cwd=env.repo)
+    sh("git", "commit", "-qm", "old test", cwd=env.repo)
+    inst = env.drive(env.start(), until=spawn_of("architect"))
+    out = env.agents.architect(inst)
+    _contract(env, inst, [{"path": "src/thing.js", "owner": "coder", "action": "create"},
+                          {"path": "tests/old.test.js", "owner": "tester", "action": "delete"}])
+    inst = env.drive(env.feed(inst, out))
+    assert inst["action"] == "stop" and inst["status"] == "done", inst
+    assert "tester" not in [i["stage"] for i in env.spawned]
+    assert not (env.repo / "tests" / "old.test.js").exists()
+    assert "[tester] removed 1 test file(s) contract.json marks delete: tests/old.test.js" in env.report()
+
+
 def test_tester_spawned_when_contract_has_tester_files(env):
     inst = env.drive(env.start(), until=spawn_of("architect"))
     out = env.agents.architect(inst)
@@ -1407,6 +1423,20 @@ def test_tester_cap_triage_plan_is_wrong(env):
     inst = env.feed(inst, orch.T_PLAN)
     assert inst["action"] == "stop" and "--from architect" in inst["message"]
     assert env.state()["pause_reason"] == "contract-disputed"
+
+
+def test_contract_check_same_violations_with_tester_gap_stops_for_the_contract(env):
+    """run_20261130_224602: the Tester left the violations in place and said contract.json was missing
+    them. The same violations on the next check stop for a contract fix instead of looping the Tester."""
+    env.fake.on("check-contract.py:tests", (1, "TESTID_NOT_IN_CONTRACT: a.test.tsx uses data-testid \"x\""))
+    tester = env.responders["tester"]
+    env.responders["tester"] = lambda inst: tester(inst).replace(
+        "gaps:\n- none\n", "gaps:\n- a.test.tsx: contract.json doesn't declare x\n")
+    inst = env.drive(env.start())
+    assert inst["action"] == "stop" and "exactly the same 1 violation(s)" in inst["message"]
+    assert "--from architect" in inst["message"] and "--from test-reviewer" in inst["message"]
+    assert env.state()["pause_reason"] == "contract-disputed"
+    assert sum(1 for i in env.spawned if i["stage"] == "tester") == 2   # first attempt + one retry, no triage
 
 
 def test_tester_cap_triage_stop(env):

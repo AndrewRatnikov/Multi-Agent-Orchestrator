@@ -243,6 +243,41 @@ def test_validate_none_reason_must_be_string(orch, setup):
     assert code == 1 and out == ["SCHEMA: `render_targets_none_reason` must be a string"]
 
 
+def _redirect_target(**extra):
+    t = {"id": "callback", "route": "/auth/callback?returnTo=%2Fsets", "state": "no-session",
+         "ready": "set-progress", "expect_path": "/login"}
+    t.update(extra)
+
+    def m(c):
+        _no_render(c)
+        c["render_targets"] = [t]
+    plan = (FIXTURES / "plan.md").read_text() + \
+        "\n## Render targets\n\n| callback | /auth/callback?returnTo=%2Fsets | no-session |\n"
+    return contract(m), plan
+
+
+def test_validate_target_with_expect_path(orch, setup):
+    c, plan = _redirect_target()
+    _, repo = setup(c, plan=plan)
+    code, out = run(orch, repo, "validate")
+    assert code == 0, out
+
+
+@pytest.mark.parametrize("bad", ["login", "//evil.com", "https://x.dev/login", "/login?error=failed", "/a/../b"])
+def test_validate_expect_path_must_be_a_bare_path(orch, setup, bad):
+    c, plan = _redirect_target(expect_path=bad)
+    _, repo = setup(c, plan=plan)
+    code, out = run(orch, repo, "validate")
+    assert code == 1 and len(out) == 1 and "expect_path must be a bare path" in out[0]
+
+
+def test_validate_expect_path_same_as_route_is_rejected(orch, setup):
+    c, plan = _redirect_target(expect_path="/auth/callback/")
+    _, repo = setup(c, plan=plan)
+    code, out = run(orch, repo, "validate")
+    assert code == 1 and len(out) == 1 and "equals the route's path" in out[0]
+
+
 def _api_only(c):
     """Only a .ts lib file is coder-owned; a .test.tsx and a __tests__ .tsx don't count as UI."""
     _no_render(c)
@@ -460,3 +495,55 @@ def test_tests_modified_after_review(orch, setup):
     code, out = run(orch, repo, "code")
     assert code == 1
     assert out == ["TESTS_MODIFIED_AFTER_REVIEW: tests/{} changed after the test-reviewer approved".format(TEST_PATH)]
+
+
+# ── pre-existing test files the run modifies (run_20261130_224602) ───────────
+
+HOME_TEST_PATH = "apps/web/src/app/page.test.tsx"
+HOME_TEST_BASE = """\
+import { it, expect } from 'vitest'
+import { screen } from '@testing-library/react'
+const publicData = (total: number) => ({ items: [], page: 1, limit: 1, total })
+it('home', () => {
+  expect(screen.getByTestId('landing-hero')).toBeTruthy()
+  expect(screen.queryByTestId('home-eyebrow')).toBeNull()
+})
+"""
+
+
+def _home_test_modified(extra=""):
+    return HOME_TEST_BASE.replace(
+        "limit: 1, total })", "limit: 1, total, counts: { all: total, checklist: 0, collector: 0, blank: total } })"
+    ).replace("})\n", "})\n" + extra, 1)
+
+
+def _with_home_test(c):
+    c["files"].append({"path": HOME_TEST_PATH, "action": "modify", "owner": "tester"})
+
+
+@pytest.mark.parametrize("on_branch", [False, True])
+def test_tests_modified_file_keeps_its_preexisting_testids(orch, setup, make_repo, on_branch):
+    """A pre-existing test file the run modifies may keep querying ids it already queried on the base
+    branch without the contract re-declaring them. With state.md the base comes from original_branch,
+    since the working tree (the target branch) already holds the Tester's version."""
+    files = dict(REPO_FILES, **{HOME_TEST_PATH: HOME_TEST_BASE})
+    run_dir, repo = setup(contract=contract(_with_home_test),
+                          tests={HOME_TEST_PATH: _home_test_modified()}, repo_files=files)
+    if on_branch:
+        from conftest import git, commit
+        git(repo, "checkout", "-q", "-b", "orchestrator/" + RUN)
+        commit(repo, {HOME_TEST_PATH: _home_test_modified()}, "tester")
+        (run_dir / "state.md").write_text("run_id: {}\noriginal_branch: main\n".format(RUN))
+    code, out = run(orch, repo, "tests")
+    assert code == 0, out
+
+
+def test_tests_modified_file_new_testid_still_checked(orch, setup):
+    """Ids the Tester adds to a pre-existing file still have to be in the contract."""
+    files = dict(REPO_FILES, **{HOME_TEST_PATH: HOME_TEST_BASE})
+    src = _home_test_modified("it('new', () => { screen.getByTestId('brand-new-id') })\n")
+    _, repo = setup(contract=contract(_with_home_test), tests={HOME_TEST_PATH: src}, repo_files=files)
+    code, out = run(orch, repo, "tests")
+    assert code == 1
+    assert out == ['TESTID_NOT_IN_CONTRACT: {} uses data-testid "brand-new-id", which contract.json doesn\'t '
+                   'declare (new, existing, template instance, test_only or removed)'.format(HOME_TEST_PATH)]

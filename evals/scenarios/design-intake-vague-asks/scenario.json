@@ -1,0 +1,18 @@
+{
+  "about": "Design intake asks before drawing when the task fits two different jobs (the 2026-12-04 dashboard task)",
+  "agent": "orch-design-intake",
+  "repo": "repo-spend",
+  "task": "The main page looks really crowded with information, the user need quickly his expenses. Brainstorm how it could be done",
+  "expect": {
+    "status": [
+      "NEEDS_INPUT"
+    ]
+  },
+  "min_items": {
+    "questions": 1
+  },
+  "max_items": {
+    "questions": 4
+  },
+  "max_turns": 30
+}

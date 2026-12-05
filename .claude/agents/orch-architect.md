@@ -80,7 +80,8 @@ Step-by-step: which files are modified vs created, what data/props flow where, s
 |------|--------|---------|
 | apps/web/src/components/budget-summary.tsx | CREATE | Main component |
 
-(Paths are relative to the repo root. List **every** file this run creates or modifies,
+(Paths are relative to the repo root. List **every** file this run creates, modifies or deletes
+(Action `DELETE` for a file that goes away),
 **including every test file the Tester will write** (purpose e.g. "tests (Tester)"). A
 script checks the Tester's and Coder's output against this table before anything is
 committed, and rejects undeclared files. Test rows are committed first, together, in the
@@ -205,8 +206,18 @@ if a name isn't in contract.json, the Tester can't use it and the Coder isn't he
 
 Rules:
 - **files**: exactly the rows of plan.md's Files changed table (same paths), each with
-  `action` (`create` = doesn't exist yet, `modify` = exists) and `owner` (`tester` for test
-  files and test-only fixtures, `coder` for everything else).
+  `action` (`create` = doesn't exist yet, `modify` = exists, `delete` = exists and this run
+  removes it) and `owner` (`tester` for test files and test-only fixtures, `coder` for
+  everything else).
+- **Deleting a file**: give it `action: "delete"`. Nobody writes it: the orchestrator removes a
+  tester-owned delete in the tests commit and a coder-owned delete in the planned commit that
+  lists it (put coder-owned deletes in `commits` like any other coder file, e.g.
+  `refactor(ui): remove unused SetCard`). Never plan a manual step for it ("the orchestrator
+  removes…", a `git rm` in the plan): that step doesn't exist. `validate` checks that every file
+  still importing a deleted file is in the contract (as `modify`, to drop the import, or as
+  `delete`), so delete a component's own test file together with it. Its testids go to
+  `testids.removed`; it can't have `exports` or `new`/`existing` testids. No Verify check is
+  needed to prove it's gone.
 - **exports**: for each file the tests import from, the names they import, and `default: true`
   if they use its default export. The Coder's file must export exactly these.
 - **testids.new**: every testid this run adds, with the coder-owned file that must contain
@@ -237,6 +248,11 @@ Rules:
   - `id`: unique lowercase slug. `route`: a path starting with `/` (query string allowed). `state`: slug naming the state.
   - `fixture`: the named state to put the app in, one of the repo's `render.fixtures` keys. If the state you need isn't one of them, pick the closest and say in `look_for` what differs; never invent a fixture name (the validator checks it against the repo).
   - `ready`: a testid that is on the page once it has rendered in that state (declare it in `testids`). It proves the capture reached the right page instead of a login or error screen.
+  - `expect_path` (optional): only for a state whose **correct** behaviour is to redirect, e.g. an
+    auth callback with no session that must land on `/login`. A bare path (no query) the page must
+    end on; `ready` is then a testid on that destination page. Without it, any redirect away from
+    the route's path counts as "not reached" and pauses the run at render. Don't use it to paper
+    over an unexpected redirect (a sign-in wall on a page that should be public is a real finding).
   - `look_for`: one line telling the reviewer what matters in this state.
   - **Opt-out, rarely:** if UI files change but **nothing visible** does, leave `render_targets`
     empty and set `"render_targets_none_reason": "…"`, one sentence on why nothing a user sees

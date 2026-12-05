@@ -46,6 +46,8 @@ A scenario passes only when both pass. The run folder is kept; `eval/` in it hol
 | `test-reviewer-solid` | It passes good tests (false-positive guard) |
 | `product-settles-review-unattended` | Product resolves PRD-review findings with stated assumptions when no one can answer, without adding scope |
 | `product-vague-task-asks` | Product asks (NEEDS_INPUT) instead of writing a PRD for a vague task |
+| `design-intake-vague-asks` | Design intake asks before drawing when a task fits two jobs (the real "quickly his expenses" dashboard task), ≤ 4 questions, none the repo answers |
+| `design-intake-clear-ready` | It returns READY with no questions for a clear, specific design task (false-positive guard) |
 
 ## Adding a scenario
 
@@ -54,7 +56,7 @@ A scenario passes only when both pass. The run folder is kept; `eval/` in it hol
 ```json
 {
   "about": "one line for --list",
-  "agent": "orch-test-reviewer",
+  "agent": "orch-test-reviewer (a pipeline stage, or any agent in .claude/agents/)",
   "repo": "repo-budget",
   "task": "the TASK line the agent gets",
   "note": "optional NOTE line",

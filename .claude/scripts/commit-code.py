@@ -5,7 +5,8 @@ Replaces "one commit per file". The Architect plans the commits in contract.json
 (`commits`: a message and the files of one coherent piece of work, in build order),
 and this script does the whole Stage 5 commit step in one call:
 
-  1. copy runs/<run_id>/code/ into <repo>
+  1. copy runs/<run_id>/code/ into <repo>, and remove the coder-owned files contract.json marks
+     `delete` (they go into whichever planned commit lists them)
   2. autofix.py (lint --fix) and regen.py (rebuild generated files), as before
   3. if a package.json changed: update the lockfile, committed with that package.json
   4. commit: first pass -> one commit per `commits` group, in order, skipping groups with
@@ -74,6 +75,18 @@ def copy_code(run_dir, repo):
             d = os.path.join(repo, os.path.relpath(s, src))
             os.makedirs(os.path.dirname(d), exist_ok=True)
             shutil.copyfile(s, d)
+
+
+def remove_deleted(repo, contract, owner):
+    """Remove the files contract.json marks `delete` for this owner; returns the paths removed now."""
+    gone = []
+    for e in contract.get("files", []):
+        if isinstance(e, dict) and e.get("action") == "delete" and e.get("owner") == owner and e.get("path"):
+            f = os.path.join(repo, e["path"])
+            if os.path.isfile(f):
+                os.remove(f)
+                gone.append(e["path"])
+    return gone
 
 
 def run_script(name, *args):
@@ -154,6 +167,9 @@ def main():
 
         copy_code(run_dir, repo)
         print("commit-code: copied runs/{}/code/ into the repo".format(run_id))
+        gone = remove_deleted(repo, contract, "coder")
+        if gone:
+            print("commit-code: removed {} file(s) contract.json marks delete: {}".format(len(gone), ", ".join(gone)))
         run_script("autofix.py", repo, run_id, "code")
         run_script("regen.py", repo, run_id, "run")
         lock = update_lockfile(repo, package_jsons)

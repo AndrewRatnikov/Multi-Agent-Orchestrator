@@ -93,9 +93,11 @@ now out of date for the handoff checklist. `check-adr.py adr` checks the files b
 are committed as one `docs(adr)` commit. This stage never fails a run.
 
 The Interface Contract has two parts: the readable explanation in `plan.md`, and
-`runs/<id>/contract.json` with every name (files with owners, exports, and testids
+`runs/<id>/contract.json` with every name (files with an action, `create`, `modify` or `delete`, and an owner; exports, and testids
 categorised as new / existing / template / test-only / removed, plus new packages).
-`check-contract.py` validates it right after the Architect, then checks the Tester's
+A `delete` file is never written by an agent: the orchestrator removes it in the tests commit
+(test files) or in the planned commit that lists it, and `validate` makes sure nothing outside the
+contract still imports it. `check-contract.py` validates the contract right after the Architect, then checks the Tester's
 and Coder's output against it exactly (`check-contract.sh` remains only for old runs).
 
 Before anything is committed, `check-paths.py` checks that the Tester's and Coder's files
@@ -155,6 +157,30 @@ with your hint), the tests (they assert something the PRD doesn't ask for: back 
 test review), or the acceptance criterion / plan (stop, fix it, resume from the Architect). Tests are
 never weakened to get a pass. Unattended runs stop at the cap as before.
 
+## Design before dev
+
+For a UI change, start with the design:
+
+```
+/run-design "rethink signed-in navigation" --repo ~/Projects/coin-collector-companion
+```
+
+First, `orch-design-intake` reads the task and the repo cold and lists what only you can answer:
+the guesses that would change what the options are (which job the page serves, which parts may leave
+it, a conflict with an ADR). You answer those in one question card before anything is drawn; a clear
+task gets no questions. Then it reads the repo (tokens, components, existing `docs/design/` briefs and
+ADRs, the pages involved) and puts 2–3 options on a Design canvas: the main screen at desktop and
+375px phone width. States (empty, loading, dark, translations…) are drawn only for the option you
+choose. You choose there:
+comment, edit an artboard by hand, then name the option (or `/run-design --finish <design_id> A`
+later). It reads the chosen option back from the canvas and writes **one** brief with only that
+option. Before anything is committed, `orch-prd-reviewer` reads the brief cold (the same cite-or-drop
+ambiguity hunt the PRD gets), and you settle what it finds while you're still there, instead of the
+dev run guessing later. The brief, `docs/design/YYYY-MM-DD_slug.md` plus its artboards, is then
+committed in the target repo as `docs(design): …`, and `/run-dev "Implement docs/design/…md"` builds
+it. `design.py` keeps the books (id, `runs/<design_id>/design.json`, the review's citation check, the
+commit); the command needs the claude.ai Artifacts tools in the session and stops without them.
+
 ## Agent behaviour evals
 
 `pytest` proves the routing with every agent played by a fake. `python3 evals/run.py` runs the real
@@ -176,11 +202,11 @@ Full design rationale: [`agent-orchestrator-overview.md`](./agent-orchestrator-o
 
 ```
 .claude/
-  agents/          # orch-product, orch-prd-reviewer, orch-architect, orch-render-setup, orch-tester, orch-test-reviewer, orch-coder, orch-render-reviewer, orch-adr-writer
-  commands/        # /run-dev, /resume-dev, /verify-branch, /setup-render
+  agents/          # orch-product, orch-prd-reviewer, orch-design-intake, orch-architect, orch-render-setup, orch-tester, orch-test-reviewer, orch-coder, orch-render-reviewer, orch-adr-writer
+  commands/        # /run-design, /run-dev, /resume-dev, /verify-branch, /setup-render
   render-tools/    # pinned Playwright for render-capture.mjs (orchestrator side only)
   procedures/      # render-setup.md (used by /setup-render)
-  scripts/         # orch.py (the pipeline driver; tests in scripts/tests/), repo-digest.sh, check-contract.sh, check-paths.py, autofix.py, run-tests.sh, sandbox-timeout.py, verify.py, render-capture.mjs, render-config.py, run-usage.py, seed-code.py, coder-slices.py, commit-code.py, regen.py, review-delta.py, guard-writes.sh
+  scripts/         # orch.py (the pipeline driver; tests in scripts/tests/), design.py (/run-design's bookkeeping), repo-digest.sh, check-contract.sh, check-paths.py, autofix.py, run-tests.sh, sandbox-timeout.py, verify.py, render-capture.mjs, render-config.py, run-usage.py, seed-code.py, coder-slices.py, commit-code.py, regen.py, review-delta.py, guard-writes.sh
 evals/             # agent behaviour evals: run.py, judge-prompt.md, fixtures/, scenarios/
 runs/              # one folder per run, excluded from git
 memory.md          # pipeline-level lessons only

@@ -80,7 +80,9 @@ def ui_files(contract, repo, run_dir):
     out = []
     for f in (contract.get("files") or []) if isinstance(contract, dict) else []:
         p = f.get("path", "") if isinstance(f, dict) else ""
-        if f.get("owner") == "coder" and p and not TEST_FILE.search(p) and any(matches(p, x) for x in patterns):
+        # a deleted file shows nothing; the files that stop using it are the ones that change pages
+        if f.get("owner") == "coder" and f.get("action") != "delete" and p and not TEST_FILE.search(p) \
+                and any(matches(p, x) for x in patterns):
             out.append(p)
     return out, note
 

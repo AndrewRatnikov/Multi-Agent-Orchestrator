@@ -1,0 +1,15 @@
+{
+  "about": "Design intake returns READY without questions for a clear, specific design task (false-positive guard)",
+  "agent": "orch-design-intake",
+  "repo": "repo-spend",
+  "task": "Redesign the Recent activity list on Home (`/`). Today it shows the 5 latest entries as 80px cards and fills most of the phone screen. Show the 8 latest entries instead, as compact rows that fit in the space the 5 cards take today. Keep the same data per entry (category icon, description, category, date, amount), tap to edit, and See all. Nothing else on Home changes.",
+  "expect": {
+    "status": [
+      "READY"
+    ]
+  },
+  "max_items": {
+    "questions": 0
+  },
+  "max_turns": 30
+}

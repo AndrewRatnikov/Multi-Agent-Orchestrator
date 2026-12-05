@@ -1,0 +1,176 @@
+diff --git a/.claude/scripts/check-contract.py b/.claude/scripts/check-contract.py
+index 49461a3..2a6579b 100755
+--- a/.claude/scripts/check-contract.py
++++ b/.claude/scripts/check-contract.py
+@@ -642,16 +642,38 @@ def test_files(tests_dir):
+     return [f for f in files_under(tests_dir) if f.endswith(SOURCE_EXTS)]
+ 
+ 
+-def check_tests(c, repo, tests_dir):
++def testids_in(src):
++    return {m.group(2) for m in TESTID_QUERY.finditer(src)} | set(TESTID_SELECTOR.findall(src))
++
++
++def _base_source(repo, base_ref, rel):
++    """A test file's source before this run: at the run's base ref when known (the working tree is the
++    target branch, where the Tester's version is already committed), else the working-tree file. None
++    when the file is new."""
++    if base_ref:
++        r = subprocess.run(["git", "-C", repo.path, "show", "{}:{}".format(base_ref, rel)],
++                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
++        return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
++    if repo.exists(rel):
++        return open(os.path.join(repo.path, rel), encoding="utf-8", errors="replace").read()
++    return None
++
++
++def check_tests(c, repo, tests_dir, run_dir=None):
+     v = []
+     allowed = c.allowed_testids()
+     produced = set(files_under(tests_dir))
++    base_ref = _base_ref(run_dir)
+     for rel in test_files(tests_dir):
+         src_raw = open(os.path.join(tests_dir, rel), encoding="utf-8", errors="replace").read()
+         src = strip_comments(src_raw)
+ 
+-        # 1. testids
+-        used = {m.group(2) for m in TESTID_QUERY.finditer(src)} | set(TESTID_SELECTOR.findall(src))
++        # 1. testids. In a test file the run modifies, ids the file already queried before the run are
++        # not this run's to declare: only the ids the Tester adds must be in the contract.
++        used = testids_in(src)
++        base_src = _base_source(repo, base_ref, rel)
++        if base_src is not None:
++            used -= testids_in(strip_comments(base_src))
+         for tid in sorted(used):
+             if "${" in tid:
+                 continue  # built at runtime; can't be checked statically
+@@ -812,7 +834,7 @@ def main():
+     elif mode == "tests":
+         if not os.path.isdir(os.path.join(run_dir, "tests")):
+             print("SETUP_ERROR: runs/{}/tests/ not found".format(run_id)); sys.exit(3)
+-        v = check_tests(c, repo, os.path.join(run_dir, "tests"))
++        v = check_tests(c, repo, os.path.join(run_dir, "tests"), run_dir)
+     else:
+         v = check_code(c, repo, run_dir)
+ 
+diff --git a/.claude/scripts/orch.py b/.claude/scripts/orch.py
+index 84d6466..cf2e943 100644
+--- a/.claude/scripts/orch.py
++++ b/.claude/scripts/orch.py
+@@ -1379,6 +1379,7 @@ def res_tester(r, res):
+     if stop:
+         return stop
+     gaps = as_list(res.get("gaps"))
++    r.ctx["tester_gaps"] = gaps
+     r.report("[tester] DONE — {} test files, {} cases, {} contract gaps\n{}".format(
+         res.get("test_files", "?"), res.get("test_cases", "?"), res.get("contract_gaps", len(gaps)),
+         "\n".join("- " + f for f in as_list(res.get("files")))).rstrip())
+@@ -1474,10 +1475,23 @@ def ph_4a(r):
+                           "failed", "contract-check-error")
+     else:
+         code, out = r.call("check-contract.sh", r.id, r.repo)
++    prev = r.ctx.pop("contract_check_out", None)
+     if code == 0:
+         r.st["phase"] = "4b"
+         return None
+     n = len([l for l in out.splitlines() if l.strip()])
++    if prev is not None and prev.strip() == out.strip() and r.ctx.get("tester_gaps"):
++        # The Tester already had these exact violations, left them in place and reported a contract gap:
++        # they are contract.json's to fix, not the tests'. Another Tester pass would fail the same way.
++        r.report("[check-contract] FAIL — the same {} violation(s) as before the last Tester attempt; "
++                 "stopping for a contract fix\n\n{}".format(n, out))
++        return r.stop("The contract check failed with exactly the same {} violation(s) after a Tester retry, so "
++                      "the tests aren't what's wrong: contract.json is missing declarations (the Tester's gaps "
++                      "in report.md name them). Add them to runs/{}/contract.json by hand, or "
++                      "`/resume-dev {} --from architect`; then `/resume-dev {} --from test-reviewer` re-runs "
++                      "the check on the current tests.".format(n, r.id, r.id, r.id),
++                      "failed", "contract-disputed")
++    r.ctx["contract_check_out"] = out
+     fb = ("The mechanical contract check failed with these violations: {}. Fix every one before writing the "
+           "new tests — these are not style suggestions, they are exact name/path/package mismatches. Check "
+           "memory.md's check-contract false-positive list first; if a violation is a known false positive, "
+diff --git a/.claude/scripts/tests/test_orch.py b/.claude/scripts/tests/test_orch.py
+index 2ef2e1c..0196110 100644
+--- a/.claude/scripts/tests/test_orch.py
++++ b/.claude/scripts/tests/test_orch.py
+@@ -1425,6 +1425,20 @@ def test_tester_cap_triage_plan_is_wrong(env):
+     assert env.state()["pause_reason"] == "contract-disputed"
+ 
+ 
++def test_contract_check_same_violations_with_tester_gap_stops_for_the_contract(env):
++    """run_20261130_224602: the Tester left the violations in place and said contract.json was missing
++    them. The same violations on the next check stop for a contract fix instead of looping the Tester."""
++    env.fake.on("check-contract.py:tests", (1, "TESTID_NOT_IN_CONTRACT: a.test.tsx uses data-testid \"x\""))
++    tester = env.responders["tester"]
++    env.responders["tester"] = lambda inst: tester(inst).replace(
++        "gaps:\n- none\n", "gaps:\n- a.test.tsx: contract.json doesn't declare x\n")
++    inst = env.drive(env.start())
++    assert inst["action"] == "stop" and "exactly the same 1 violation(s)" in inst["message"]
++    assert "--from architect" in inst["message"] and "--from test-reviewer" in inst["message"]
++    assert env.state()["pause_reason"] == "contract-disputed"
++    assert sum(1 for i in env.spawned if i["stage"] == "tester") == 2   # first attempt + one retry, no triage
++
++
+ def test_tester_cap_triage_stop(env):
+     env.fake.on("check-contract.py:tests", (1, "UNDECLARED_TESTID foo"))
+     inst = env.feed(env.drive(env.start()), "Stop here")
+diff --git a/tests/test_check_contract.py b/tests/test_check_contract.py
+index cf427d2..858b396 100644
+--- a/tests/test_check_contract.py
++++ b/tests/test_check_contract.py
+@@ -460,3 +460,55 @@ def test_tests_modified_after_review(orch, setup):
+     code, out = run(orch, repo, "code")
+     assert code == 1
+     assert out == ["TESTS_MODIFIED_AFTER_REVIEW: tests/{} changed after the test-reviewer approved".format(TEST_PATH)]
++
++
++# ── pre-existing test files the run modifies (run_20261130_224602) ───────────
++
++HOME_TEST_PATH = "apps/web/src/app/page.test.tsx"
++HOME_TEST_BASE = """\
++import { it, expect } from 'vitest'
++import { screen } from '@testing-library/react'
++const publicData = (total: number) => ({ items: [], page: 1, limit: 1, total })
++it('home', () => {
++  expect(screen.getByTestId('landing-hero')).toBeTruthy()
++  expect(screen.queryByTestId('home-eyebrow')).toBeNull()
++})
++"""
++
++
++def _home_test_modified(extra=""):
++    return HOME_TEST_BASE.replace(
++        "limit: 1, total })", "limit: 1, total, counts: { all: total, checklist: 0, collector: 0, blank: total } })"
++    ).replace("})\n", "})\n" + extra, 1)
++
++
++def _with_home_test(c):
++    c["files"].append({"path": HOME_TEST_PATH, "action": "modify", "owner": "tester"})
++
++
++@pytest.mark.parametrize("on_branch", [False, True])
++def test_tests_modified_file_keeps_its_preexisting_testids(orch, setup, make_repo, on_branch):
++    """A pre-existing test file the run modifies may keep querying ids it already queried on the base
++    branch without the contract re-declaring them. With state.md the base comes from original_branch,
++    since the working tree (the target branch) already holds the Tester's version."""
++    files = dict(REPO_FILES, **{HOME_TEST_PATH: HOME_TEST_BASE})
++    run_dir, repo = setup(contract=contract(_with_home_test),
++                          tests={HOME_TEST_PATH: _home_test_modified()}, repo_files=files)
++    if on_branch:
++        from conftest import git, commit
++        git(repo, "checkout", "-q", "-b", "orchestrator/" + RUN)
++        commit(repo, {HOME_TEST_PATH: _home_test_modified()}, "tester")
++        (run_dir / "state.md").write_text("run_id: {}\noriginal_branch: main\n".format(RUN))
++    code, out = run(orch, repo, "tests")
++    assert code == 0, out
++
++
++def test_tests_modified_file_new_testid_still_checked(orch, setup):
++    """Ids the Tester adds to a pre-existing file still have to be in the contract."""
++    files = dict(REPO_FILES, **{HOME_TEST_PATH: HOME_TEST_BASE})
++    src = _home_test_modified("it('new', () => { screen.getByTestId('brand-new-id') })\n")
++    _, repo = setup(contract=contract(_with_home_test), tests={HOME_TEST_PATH: src}, repo_files=files)
++    code, out = run(orch, repo, "tests")
++    assert code == 1
++    assert out == ['TESTID_NOT_IN_CONTRACT: {} uses data-testid "brand-new-id", which contract.json doesn\'t '
++                   'declare (new, existing, template instance, test_only or removed)'.format(HOME_TEST_PATH)]

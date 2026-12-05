@@ -37,6 +37,7 @@ Look at every screenshot pair. Don't skim the text files instead of the images, 
 - `overflow.overflowsX` (mobile): the page scrolls sideways. `wideElements` lists what sticks out.
 - `console_error_count` / `.console.json`: compare after with before. Only errors that are **new** in `after` are the run's.
 - `before` captures can be missing a `ready` element on purpose (the run may be adding it). A `before` that was never reached is not a finding.
+- `expect_path`: the target is meant to redirect there (e.g. a callback with no session landing on `/login`). Judge the destination page in the state `look_for` describes; the redirect itself is the expected behaviour, and so is a console error from the failed request that caused it.
 - Dates are frozen and the data is a fixed fixture, so a difference between before and after is a real difference in the code, not noise.
 
 ## What to judge

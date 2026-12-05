@@ -111,8 +111,10 @@ def load_scenario(name):
     for key in ("agent", "repo", "task"):
         if not sc.get(key):
             raise UsageError("{}: scenario.json needs {!r}".format(name, key))
-    if sc["agent"] not in STAGE_OF:
-        raise UsageError("{}: unknown agent {!r} (one of {})".format(name, sc["agent"], ", ".join(sorted(STAGE_OF))))
+    # Pipeline stages, plus agents a command spawns outside orch.py (orch-design-intake from /run-design).
+    if sc["agent"] not in STAGE_OF and not os.path.isfile(os.path.join(ROOT, ".claude", "agents", sc["agent"] + ".md")):
+        raise UsageError("{}: unknown agent {!r} (one of {}, or a file in .claude/agents/)".format(
+            name, sc["agent"], ", ".join(sorted(STAGE_OF))))
     if not os.path.isdir(os.path.join(FIXTURES, sc["repo"])):
         raise UsageError("{}: no fixture repo {!r} under evals/fixtures/".format(name, sc["repo"]))
     sc["name"], sc["dir"] = name, d

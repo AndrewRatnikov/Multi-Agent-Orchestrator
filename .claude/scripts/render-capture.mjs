@@ -35,7 +35,9 @@
  * Exit codes:
  *   0 CAPTURED    every target was reached on the branch; artifacts are ready for the reviewer
  *   1 INCOMPLETE  at least one target could not be reached (redirect, ready element never
- *                 appeared, unknown fixture); the stage must not be reported as PASS
+ *                 appeared, unknown fixture); the stage must not be reported as PASS.
+ *                 A target with `expect_path` is reached when it ends on that path instead
+ *                 of its route's (for pages whose correct behaviour is a redirect).
  *   2 SKIPPED     no render config in the repo, or no targets declared
  *   3 ERROR       infrastructure (worktree, install, dev server, browser)
  */
@@ -292,7 +294,11 @@ async function captureTarget({ browser, baseURL, hook, hookState, target, vpName
     await page.waitForTimeout(600) // let animations and late queries settle
 
     const finalUrl = new URL(page.url())
-    const samePath = finalUrl.pathname.replace(/\/$/, '') === wantPath.pathname.replace(/\/$/, '')
+    // A target whose correct behaviour is a redirect (e.g. an auth callback with no session
+    // landing on /login) names where it should end up in `expect_path`; otherwise it must stay
+    // on its route's path.
+    const endPath = target.expect_path ? new URL(target.expect_path, baseURL).pathname : wantPath.pathname
+    const samePath = finalUrl.pathname.replace(/\/$/, '') === endPath.replace(/\/$/, '')
     const text = await page.evaluate(() => document.body.innerText)
     const overflow = await page.evaluate(() => {
       const w = window.innerWidth
@@ -316,7 +322,14 @@ async function captureTarget({ browser, baseURL, hook, hookState, target, vpName
     const result = {
       ...facts,
       reached,
-      reason: reached ? '' : !samePath ? `redirected to ${finalUrl.pathname}${finalUrl.search}` : `ready element [data-testid="${target.ready}"] never appeared`,
+      reason: reached
+        ? ''
+        : !samePath
+          ? target.expect_path
+            ? `landed on ${finalUrl.pathname}${finalUrl.search}, expected ${target.expect_path}`
+            : `redirected to ${finalUrl.pathname}${finalUrl.search}`
+          : `ready element [data-testid="${target.ready}"] never appeared`,
+      expect_path: target.expect_path || null,
       final_url: finalUrl.pathname + finalUrl.search,
       page_height: height,
       screenshot_truncated: height > MAX_SHOT_HEIGHT,

@@ -1357,8 +1357,8 @@ def tester_has_nothing_to_write(r):
     files = contract_json(r).get("files")
     if not isinstance(files, list) or not files:
         return False        # no usable contract: let the Tester run and the gates judge
-    if any(isinstance(f, dict) and f.get("owner") == "tester" for f in files):
-        return False
+    if any(isinstance(f, dict) and f.get("owner") == "tester" and f.get("action") != "delete" for f in files):
+        return False    # deletes need no Tester: ph_tester_commit removes them
     return not r.ctx.get("feedback", {}).get("tester") and not has_test_files(r)
 
 
@@ -1379,6 +1379,7 @@ def res_tester(r, res):
     if stop:
         return stop
     gaps = as_list(res.get("gaps"))
+    r.ctx["tester_gaps"] = gaps
     r.report("[tester] DONE — {} test files, {} cases, {} contract gaps\n{}".format(
         res.get("test_files", "?"), res.get("test_cases", "?"), res.get("contract_gaps", len(gaps)),
         "\n".join("- " + f for f in as_list(res.get("files")))).rstrip())
@@ -1407,9 +1408,24 @@ def ph_tester_paths(r):
                        escalate_why="the path check sent the tests back to the Tester")
 
 
+def remove_deleted_files(r, owner):
+    """Remove the files contract.json marks `delete` for this owner from the repo; returns those removed now."""
+    gone = []
+    for f in contract_json(r).get("files") or []:
+        if isinstance(f, dict) and f.get("action") == "delete" and f.get("owner") == owner and f.get("path"):
+            p = os.path.join(r.repo, f["path"])
+            if os.path.isfile(p):
+                os.remove(p)
+                gone.append(f["path"])
+    return gone
+
+
 def ph_tester_commit(r):
     repo = r.repo
     copy_tree(r.path("tests"), repo)
+    gone = remove_deleted_files(r, "tester")
+    if gone:
+        r.report("[tester] removed {} test file(s) contract.json marks delete: {}".format(len(gone), ", ".join(gone)))
     _, out = r.call("autofix.py", repo, r.id, "tests")
     if out.strip():
         r.report(out.strip())
@@ -1459,10 +1475,23 @@ def ph_4a(r):
                           "failed", "contract-check-error")
     else:
         code, out = r.call("check-contract.sh", r.id, r.repo)
+    prev = r.ctx.pop("contract_check_out", None)
     if code == 0:
         r.st["phase"] = "4b"
         return None
     n = len([l for l in out.splitlines() if l.strip()])
+    if prev is not None and prev.strip() == out.strip() and r.ctx.get("tester_gaps"):
+        # The Tester already had these exact violations, left them in place and reported a contract gap:
+        # they are contract.json's to fix, not the tests'. Another Tester pass would fail the same way.
+        r.report("[check-contract] FAIL — the same {} violation(s) as before the last Tester attempt; "
+                 "stopping for a contract fix\n\n{}".format(n, out))
+        return r.stop("The contract check failed with exactly the same {} violation(s) after a Tester retry, so "
+                      "the tests aren't what's wrong: contract.json is missing declarations (the Tester's gaps "
+                      "in report.md name them). Add them to runs/{}/contract.json by hand, or "
+                      "`/resume-dev {} --from architect`; then `/resume-dev {} --from test-reviewer` re-runs "
+                      "the check on the current tests.".format(n, r.id, r.id, r.id),
+                      "failed", "contract-disputed")
+    r.ctx["contract_check_out"] = out
     fb = ("The mechanical contract check failed with these violations: {}. Fix every one before writing the "
           "new tests — these are not style suggestions, they are exact name/path/package mismatches. Check "
           "memory.md's check-contract false-positive list first; if a violation is a known false positive, "

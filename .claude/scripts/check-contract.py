@@ -19,9 +19,10 @@ Exit: 0 clean, 1 violations (one per line, each starting with a check id), 3 set
 contract.json (written by the Architect):
 {
   "version": 1,
-  "files": [                                   # every file this run creates or modifies
+  "files": [                                   # every file this run creates, modifies or deletes
     {"path": "apps/web/src/lib/x.ts",      "action": "create", "owner": "coder"},
-    {"path": "apps/web/src/lib/x.test.ts", "action": "create", "owner": "tester"}
+    {"path": "apps/web/src/lib/x.test.ts", "action": "create", "owner": "tester"},
+    {"path": "apps/web/src/lib/old.ts",    "action": "delete", "owner": "coder"}
   ],
   "exports": [                                 # names other files/tests import
     {"file": "apps/web/src/lib/x.ts", "names": ["buildX", "X_HEADER"], "default": false}
@@ -36,7 +37,10 @@ contract.json (written by the Architect):
   "packages": {"added": ["cookie-parser"]},    # new dependencies this run adds to a package.json
   "render_targets": [                          # pages the render review will open; required when
     {"id": "dashboard-no-budget", "route": "/", "state": "no-budget",   # the run changes UI files
-     "fixture": "no-budget", "ready": "dashboard-summary", "look_for": "income shown once"}
+     "fixture": "no-budget", "ready": "dashboard-summary", "look_for": "income shown once"},
+    {"id": "callback-no-session", "route": "/auth/callback", "state": "no-session",  # a page whose
+     "fixture": "signed-out", "expect_path": "/login", "ready": "login-error",       # correct outcome
+     "look_for": "lands on /login with the error message"}                           # is a redirect
   ],
   "render_targets_none_reason": "",            # explicit opt-out: UI files change but nothing visible does
   "commits": [                                 # the Coder's work as logical commits, in build order
@@ -50,6 +54,12 @@ Render targets (checked by validate): when the coder-owned files include UI file
 not be empty unless `render_targets_none_reason` says why nothing visible changes. The older
 `render_skip_reason` no longer counts as an opt-out (it was used for "the repo has no render
 config", which Stage 2b handles); it is still accepted by the schema so old contracts load.
+
+Deletes: `action: "delete"` removes a file that exists on the base branch. Nobody writes it: the
+orchestrator removes tester-owned deletes in the Tester's commit and coder-owned ones in the planned
+commit that lists them. validate checks that the file exists, that no file outside the contract
+still imports it, and that no export or testid lives in it (its testids go to `removed`); the tests
+check rejects a test that imports it.
 
 `commits` (checked by validate): every coder-owned file in exactly one commit, no test files
 (Stage 3 commits the tests first), messages "type(scope): summary" up to 72 characters.
@@ -286,6 +296,8 @@ class Contract:
         self.data = data
         self.files = data.get("files") or []
         self.paths = [f.get("path", "") for f in self.files]
+        self.deleted = {f.get("path", "") for f in self.files if f.get("action") == "delete"}
+        self.live_paths = [p for p in self.paths if p not in self.deleted]   # files that exist after the run
         t = data.get("testids") or {}
         self.new = t.get("new") or []
         self.existing = t.get("existing") or []
@@ -324,8 +336,8 @@ def schema_errors(data):
         if p in seen:
             errs.append("SCHEMA: duplicate file {}".format(p))
         seen.add(p)
-        if f.get("action") not in ("create", "modify"):
-            errs.append("SCHEMA: {}: `action` must be \"create\" or \"modify\"".format(p))
+        if f.get("action") not in ("create", "modify", "delete"):
+            errs.append("SCHEMA: {}: `action` must be \"create\", \"modify\" or \"delete\"".format(p))
         if f.get("owner") not in ("coder", "tester"):
             errs.append("SCHEMA: {}: `owner` must be \"coder\" or \"tester\"".format(p))
     t = data.get("testids") or {}
@@ -437,9 +449,17 @@ def render_schema_errors(data):
             if (route, state) in pairs:
                 errs.append("SCHEMA: render_targets has (route {}, state {}) twice".format(route, state))
             pairs.add((route, state))
-        for key in ("fixture", "ready", "look_for"):
+        for key in ("fixture", "ready", "look_for", "expect_path"):
             if key in t and not isinstance(t[key], str):
                 errs.append("SCHEMA: render_targets[{}].{} must be a string".format(i, key))
+        ep = t.get("expect_path")
+        if isinstance(ep, str) and (not ep.startswith("/") or ep.startswith("//") or "://" in ep
+                                    or "?" in ep or "#" in ep or ".." in ep.split("/")):
+            errs.append("SCHEMA: render_targets[{}].expect_path must be a bare path starting with a single / "
+                        "(no query, scheme or ..): {}".format(i, json.dumps(ep)))
+        elif isinstance(ep, str) and isinstance(route, str) \
+                and ep.rstrip("/") == route.split("?")[0].split("#")[0].rstrip("/"):
+            errs.append("SCHEMA: render_targets[{}].expect_path equals the route's path; leave it out".format(i))
         if isinstance(t.get("ready"), str) and not re.match(r"^[\w\-:.]+$", t["ready"]):
             errs.append("SCHEMA: render_targets[{}].ready must be a plain testid: {}".format(i, t["ready"]))
     return errs
@@ -538,27 +558,84 @@ def check_validate(c, repo, plan_path, run_dir=None):
             v.append("CREATE_FILE_EXISTS: {} is marked create but already exists in the repo (use modify)".format(p))
         if f.get("action") == "modify" and not at_base:
             v.append("MODIFY_FILE_MISSING: {} is marked modify but doesn't exist in the repo".format(p))
+        if f.get("action") == "delete" and not at_base:
+            v.append("DELETE_FILE_MISSING: {} is marked delete but doesn't exist in the repo".format(p))
     for x in c.existing:
+        if x["file"] in c.deleted:
+            v.append("EXISTING_TESTID_IN_DELETED_FILE: testid {} is declared existing in {}, which this run deletes "
+                     "(list it in testids.removed)".format(x["id"], x["file"]))
+            continue
         if not repo.exists(x["file"]):
             v.append("EXISTING_TESTID_FILE_MISSING: testid {} is declared existing in {}, which doesn't exist".format(x["id"], x["file"]))
         elif not re.search(r"""['"`]""" + re.escape(x["id"]) + r"""['"`]""", open(os.path.join(repo.path, x["file"]), encoding="utf-8", errors="replace").read()):
             v.append("EXISTING_TESTID_NOT_FOUND: testid {} is declared existing but {} doesn't contain it".format(x["id"], x["file"]))
     for x in c.new:
+        if x["file"] in c.deleted:
+            v.append("NEW_TESTID_IN_DELETED_FILE: testid {} is new in {}, which this run deletes".format(x["id"], x["file"]))
+            continue
         if c.owner(x["file"]) != "coder":
             v.append("NEW_TESTID_FILE_NOT_IN_CONTRACT: testid {} is new in {}, which isn't a coder-owned file in contract.json".format(x["id"], x["file"]))
     for t in c.templates:
         if c.owner(t["file"]) != "coder" and not repo.exists(t["file"]):
             v.append("TEMPLATE_FILE_UNKNOWN: template {} names {}, which is neither in the contract nor in the repo".format(t["template"], t["file"]))
     for e in c.exports:
+        if e["file"] in c.deleted:
+            v.append("EXPORT_IN_DELETED_FILE: exports for {}, which this run deletes".format(e["file"]))
+            continue
         if e["file"] not in c.paths and not repo.exists(e["file"]):
             v.append("EXPORT_FILE_UNKNOWN: exports for {}, which is neither in the contract nor in the repo".format(e["file"]))
     for pkg in sorted(c.added_packages & repo.deps):
         v.append("PACKAGE_ALREADY_PRESENT: {} is listed in packages.added but is already a dependency".format(pkg))
     if c.added_packages and not any(p.endswith("package.json") for p in c.paths):
         v.append("PACKAGE_JSON_NOT_IN_CONTRACT: packages.added is non-empty but no package.json is in contract.json files")
+    v += check_deleted_imports(c, repo)
     if run_dir:
         v += check_render(c, repo, run_dir, plan_path)
     v += check_commits(c, c.data)
+    return v
+
+
+def import_bases(repo, spec, rel):
+    """Repo-relative base paths an import in file `rel` can resolve to; None for packages/builtins/URLs."""
+    if spec.startswith(("http:", "https:", "data:", "virtual:", "node:")):
+        return None
+    if spec.startswith("."):
+        return [os.path.normpath(os.path.join(os.path.dirname(rel), spec)).replace(os.sep, "/")]
+    bases = repo.alias_targets(spec, rel)
+    if bases is None and spec.startswith(("@/", "~/")):
+        member = repo.member_of(rel)
+        bases = [((member + "/") if member else "") + "src/" + spec[2:]]
+    return bases
+
+
+def tracked_files(repo_path):
+    r = subprocess.run(["git", "-C", repo_path, "ls-files"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if r.returncode != 0:
+        return []
+    return [l for l in r.stdout.decode("utf-8", "replace").splitlines() if l]
+
+
+def check_deleted_imports(c, repo):
+    """A file the run deletes must not still be imported by a repo file the run doesn't touch."""
+    if not c.deleted:
+        return []
+    v = []
+    touched = set(c.paths)
+    for rel in tracked_files(repo.path):
+        if rel in touched or not rel.endswith(SOURCE_EXTS) or "node_modules/" in rel:
+            continue
+        try:
+            src = strip_comments(open(os.path.join(repo.path, rel), encoding="utf-8", errors="replace").read())
+        except OSError:
+            continue
+        hit = set()
+        for m in IMPORT_RE.finditer(src):
+            spec = next(g for g in m.groups() if g)
+            for b in import_bases(repo, spec, rel) or []:
+                hit |= set(candidates(b)) & c.deleted
+        for d in sorted(hit):
+            v.append("DELETED_FILE_STILL_IMPORTED: {} imports {}, which this run deletes; add {} to the contract "
+                     "(modify to drop the import, or delete it too)".format(rel, d, rel))
     return v
 
 
@@ -576,16 +653,38 @@ def test_files(tests_dir):
     return [f for f in files_under(tests_dir) if f.endswith(SOURCE_EXTS)]
 
 
-def check_tests(c, repo, tests_dir):
+def testids_in(src):
+    return {m.group(2) for m in TESTID_QUERY.finditer(src)} | set(TESTID_SELECTOR.findall(src))
+
+
+def _base_source(repo, base_ref, rel):
+    """A test file's source before this run: at the run's base ref when known (the working tree is the
+    target branch, where the Tester's version is already committed), else the working-tree file. None
+    when the file is new."""
+    if base_ref:
+        r = subprocess.run(["git", "-C", repo.path, "show", "{}:{}".format(base_ref, rel)],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+    if repo.exists(rel):
+        return open(os.path.join(repo.path, rel), encoding="utf-8", errors="replace").read()
+    return None
+
+
+def check_tests(c, repo, tests_dir, run_dir=None):
     v = []
     allowed = c.allowed_testids()
     produced = set(files_under(tests_dir))
+    base_ref = _base_ref(run_dir)
     for rel in test_files(tests_dir):
         src_raw = open(os.path.join(tests_dir, rel), encoding="utf-8", errors="replace").read()
         src = strip_comments(src_raw)
 
-        # 1. testids
-        used = {m.group(2) for m in TESTID_QUERY.finditer(src)} | set(TESTID_SELECTOR.findall(src))
+        # 1. testids. In a test file the run modifies, ids the file already queried before the run are
+        # not this run's to declare: only the ids the Tester adds must be in the contract.
+        used = testids_in(src)
+        base_src = _base_source(repo, base_ref, rel)
+        if base_src is not None:
+            used -= testids_in(strip_comments(base_src))
         for tid in sorted(used):
             if "${" in tid:
                 continue  # built at runtime; can't be checked statically
@@ -619,10 +718,15 @@ def check_tests(c, repo, tests_dir):
                         v.append("UNKNOWN_PACKAGE: {} imports '{}' (package {}), which no package.json in the repo "
                                  "depends on and contract.json's packages.added doesn't list".format(rel, spec, pkg))
                     continue
+            gone = sorted({cand for b in bases for cand in candidates(b)} & c.deleted)
+            if gone:
+                v.append("IMPORTS_DELETED_FILE: {} imports '{}', which resolves to {}, a file this run deletes"
+                         .format(rel, spec, gone[0]))
+                continue
             ok = False
             for b in bases:
                 for cand in candidates(b):
-                    if repo.exists(cand) or cand in c.paths or cand in produced:
+                    if repo.exists(cand) or cand in c.live_paths or cand in produced:
                         ok = True; break
                 if ok:
                     break
@@ -695,6 +799,11 @@ def check_code(c, repo, run_dir):
             if not has_export(src, name):
                 v.append("MISSING_EXPORT: {} doesn't export {}".format(e["file"], name))
 
+    for d in sorted(c.deleted):
+        if os.path.isfile(os.path.join(code_dir, d)) or os.path.isfile(os.path.join(tests_dir, d)):
+            v.append("DELETED_FILE_WRITTEN: {} is marked delete in contract.json but was written; the orchestrator "
+                     "removes it, nobody writes it".format(d))
+
     sentinel = os.path.join(run_dir, ".test_reviewer_passed_at")
     if os.path.exists(sentinel):
         stamp = os.path.getmtime(sentinel)
@@ -736,7 +845,7 @@ def main():
     elif mode == "tests":
         if not os.path.isdir(os.path.join(run_dir, "tests")):
             print("SETUP_ERROR: runs/{}/tests/ not found".format(run_id)); sys.exit(3)
-        v = check_tests(c, repo, os.path.join(run_dir, "tests"))
+        v = check_tests(c, repo, os.path.join(run_dir, "tests"), run_dir)
     else:
         v = check_code(c, repo, run_dir)
 

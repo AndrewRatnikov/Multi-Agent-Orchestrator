@@ -22,6 +22,8 @@ code mode:
   - every file under code/ must be declared                         (UNDECLARED_FILE)
   - the Coder must not produce a declared test file                 (TEST_FILE_IN_CODE)
   - every declared non-test file must exist under code/            (MISSING_FILE)
+both modes: a file contract.json marks `delete` must not be written  (DELETED_FILE_WRITTEN);
+  the orchestrator removes it, so it is never MISSING either.
 
 Exit: 0 clean, 1 violations (one per line on stdout), 3 usage/setup error.
 """
@@ -87,7 +89,7 @@ def main():
     if not os.path.exists(plan):
         print("SETUP_ERROR: {} not found".format(plan))
         sys.exit(3)
-    owners = {}
+    owners, deleted = {}, set()
     contract = os.path.join(run_dir, "contract.json")
     if os.path.exists(contract):
         # contract.json is the source of truth when present: explicit owner per file.
@@ -95,8 +97,9 @@ def main():
         try:
             files = json.load(open(contract)).get("files") or []
             owners = {f["path"]: f.get("owner") for f in files if isinstance(f, dict) and f.get("path")}
+            deleted = {f["path"] for f in files if isinstance(f, dict) and f.get("action") == "delete"}
         except (ValueError, KeyError):
-            owners = {}
+            owners, deleted = {}, set()
     declared = list(owners) if owners else declared_files(plan)
     if declared is None:
         print("SETUP_ERROR: plan.md has no `## Files changed` table")
@@ -109,9 +112,15 @@ def main():
     produced_tests, produced_code = files_under(tests_dir), files_under(code_dir)
     violations, pruned = [], []
 
+    for f in sorted(set(produced_tests if mode == "tests" else produced_code) & deleted):
+        violations.append("DELETED_FILE_WRITTEN {}/{}: contract.json marks it delete; the orchestrator removes it, "
+                          "don't write it".format(mode, f))
+
     if mode == "tests":
         present = set(produced_tests)
         for f in produced_tests:
+            if f in deleted:
+                continue
             if f in declared_set:
                 continue
             base = os.path.basename(f)
@@ -129,18 +138,20 @@ def main():
                     same_name[0], run_id, same_name[0])
             violations.append("UNDECLARED_FILE tests/{}: not in plan.md's Files changed table.{}".format(f, hint))
         for d in declared:
-            if is_test(d) and d not in present and not os.path.exists(os.path.join(code_dir, d)):
+            if d not in deleted and is_test(d) and d not in present and not os.path.exists(os.path.join(code_dir, d)):
                 violations.append("MISSING_FILE {}: declared as a test file in Files changed but not under runs/{}/tests/".format(d, run_id))
     else:
         test_set = set(produced_tests)
         for f in produced_code:
+            if f in deleted:
+                continue
             if f not in declared_set:
                 violations.append("UNDECLARED_FILE code/{}: not in plan.md's Files changed table".format(f))
             elif f in test_set or is_test(f):
                 violations.append("TEST_FILE_IN_CODE code/{}: test files belong to the Tester; the Coder must not write them".format(f))
         present = set(produced_code)
         for d in declared:
-            if not is_test(d) and d not in present and d not in test_set:
+            if d not in deleted and not is_test(d) and d not in present and d not in test_set:
                 violations.append("MISSING_FILE {}: declared in Files changed but not under runs/{}/code/".format(d, run_id))
 
     for p in pruned:
