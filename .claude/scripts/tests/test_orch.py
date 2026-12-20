@@ -1456,3 +1456,79 @@ def test_cites_test_accepts_the_usual_spellings(env):
         assert orch.cites_test(r, f, 3), f
     for f in ("B1: tests/other.test.js - x", "C1: criterion 4 - no test", "B2: the tests look weak"):
         assert not orch.cites_test(r, f, 3), f
+
+
+# ── run reports: trace.jsonl, the PR table, `orch.py report` ──────────────────
+
+def _trace(env):
+    return [json.loads(l) for l in (env.root / "runs" / env.id / "trace.jsonl").read_text().splitlines()]
+
+
+def _ends(env):
+    return [e for e in _trace(env) if e["type"] == "stage_end"]
+
+
+def test_trace_has_one_end_event_per_stage_attempt_and_a_summary(env):
+    inst = env.drive(env.start())
+    assert inst["status"] == "done"
+    events = _trace(env)
+    ends = _ends(env)
+    stages = [e["stage"] for e in ends]
+    for s in ("product", "prd-review", "architect", "tester", "test-reviewer", "coder", "sandbox", "verify"):
+        assert s in stages, s
+    assert len([e for e in events if e["type"] == "stage_start"]) == len(ends)
+    for e in ends:
+        assert e["run_id"] == env.id and e["attempt"] == 1 and e["verdict"] in ("DONE", "CLEAR", "PASS", "SKIPPED")
+        assert e["start"] <= e["end"] and e["duration_s"] >= 0
+    assert events[-1]["type"] == "run_end" and events[-1]["status"] == "done"
+    assert events[-1]["stages"] == len(set(stages)) and events[-1]["retries"] == 0
+
+
+def test_trace_marks_unmeasured_tokens_null_with_the_reason(env):
+    env.drive(env.start())
+    agent = next(e for e in _ends(env) if e["stage"] == "coder")
+    assert agent["input_tokens"] is None and agent["cost_usd"] is None and "run-usage.py" in agent["tokens_reason"]
+    script = next(e for e in _ends(env) if e["stage"] == "verify")
+    assert script["exit_code"] == 0 and script["agent"] is None and "no model calls" in script["tokens_reason"]
+    assert _trace(env)[-1]["input_tokens"] is None
+
+
+def test_trace_records_script_failures_and_coder_retries(env):
+    env.fake.sandbox.code, env.fake.sandbox.verdict = 1, "FAIL"
+    env.drive(env.start())
+    ends = _ends(env)
+    coder = [e for e in ends if e["stage"] == "coder"]
+    assert [e["attempt"] for e in coder] == [1, 2, 3]
+    sandbox = [e for e in ends if e["stage"] == "sandbox"]
+    assert len(sandbox) == 3 and all(e["verdict"] == "FAIL" and e["exit_code"] == 1 for e in sandbox)
+    assert sandbox[0]["reason"].startswith("exit 1")
+    assert orch.runtrace.totals(_trace(env))["retries"] >= 2     # the run is now waiting on a triage answer
+
+
+def test_trace_records_a_reviewer_fail_as_a_retry_with_its_reason(env):
+    answers = [env.agents.reviewer("FAIL", ["B2: tests/thing.test.js:thing - real fetch, mock it"]), env.agents.reviewer()]
+    env.responders["test-reviewer"] = lambda inst: (answers.pop(0) if len(answers) > 1 else answers[0])(inst)
+    env.drive(env.start())
+    rev = [e for e in _ends(env) if e["stage"] == "test-reviewer"]
+    assert [(e["verdict"], e["outcome"]) for e in rev] == [("FAIL", "retry"), ("PASS", "advance")]
+    assert "real fetch, mock it" in rev[0]["reason"] and rev[1]["reason"] == ""
+    assert [e["attempt"] for e in _ends(env) if e["stage"] == "tester"] == [1, 2]
+
+
+def test_trace_records_a_malformed_result_and_the_stop(env):
+    env.responders["product"] = lambda inst: "I did it, no result block"
+    inst = env.drive(env.start())
+    assert inst["action"] == "stop"
+    e = _ends(env)[0]
+    assert (e["stage"], e["verdict"], e["outcome"]) == ("product", "MALFORMED", "stopped")
+    assert _trace(env)[-1]["type"] == "run_end" and _trace(env)[-1]["status"] == "failed"
+
+
+def test_a_broken_trace_does_not_fail_the_run(env, monkeypatch):
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(orch.runtrace, "_append", boom)
+    inst = env.drive(env.start())
+    assert inst["action"] == "stop" and inst["status"] == "done"
+    assert env.state()["status"] == "done"
+    assert not (env.root / "runs" / env.id / "trace.jsonl").exists()
