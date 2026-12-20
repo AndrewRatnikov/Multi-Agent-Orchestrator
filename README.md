@@ -2,6 +2,90 @@
 
 A spec-driven, test-first multi-agent pipeline for Claude Code. Hand it an idea — it produces a tested, validated branch.
 
+## Quickstart
+
+From nothing to a finished run in about 10 minutes (plus the run itself).
+
+### What it does
+
+You give it a task. Specialised agents work on it in stages (product spec, plan, tests, code, review), each in a fresh context. The agents never decide whether a stage passed: `orch.py` does, from exit codes (test runner, lint, typecheck, builds) and contract checks (every file, export and test id must match the Interface Contract). What comes out is a branch with the change already committed and a pull request, opened as a draft when something wasn't verified. It never merges.
+
+### Prerequisites
+
+- [Claude Code](https://code.claude.com) 2.1 or newer, signed in (`claude --version`). Runs use your own Claude subscription or API key.
+- Python 3.12 (`python3 --version`). Developed and tested on 3.12; older versions aren't tested. `orch.py` uses only the standard library; `pytest` is the one extra, for the setup check.
+- Node.js 20 or newer (`node --version`): the pinned Playwright 1.62 in `.claude/render-tools/` requires it, and so does the target repo's own tooling.
+- Git, and `gh` (GitHub CLI) signed in with write access to the target repo (`gh auth status`), for the pull request. Without it, run with `--no-pr`.
+- Docker Desktop, running, if the target repo's Verify has database steps (it starts a throwaway Postgres). Alternative: export `VERIFY_DATABASE_URL` pointing at a local throwaway Postgres. With neither, such a run ends INCOMPLETE rather than claiming it's verified.
+- A target repo with a clean working tree and an `origin` remote. The pipeline works on its own branch, `orchestrator/<run_id>`, and never touches your current one.
+- Optional: `NEON_API_KEY` and `NEON_PROJECT_ID` (environment, or `~/.config/ai-orchestrator/neon.env`) to also apply new migrations to a temporary Neon branch. No other tokens or environment variables are required.
+
+### Install
+
+```bash
+git clone https://github.com/AndrewRatnikov/Multi-Agent-Orchestrator.git
+cd Multi-Agent-Orchestrator
+python3 -m pip install pytest
+(cd .claude/render-tools && npm ci && npx playwright install chromium)
+python3 -m pytest
+```
+
+`pytest` runs offline, needs no Docker and takes about a minute; it should end with all tests passed. `npx playwright install chromium` is needed once, for the render review, which opens the changed pages in a real browser.
+
+Check the rest of the setup:
+
+```bash
+claude --version && gh auth status && docker info > /dev/null && echo "setup ok"
+```
+
+### First run
+
+Clone the sample repo next to the orchestrator, then start Claude Code in the orchestrator folder and run the pipeline on it:
+
+```bash
+git clone SAMPLE_REPO_URL ../sample-repo   # TODO: replace with the real sample repo URL
+claude
+```
+
+```
+/run-dev "TODO: a small sample task" --repo ../sample-repo
+```
+
+The run asks you in the session when it needs an answer (an unclear requirement, a missing render config) and otherwise runs on its own. It takes from a few minutes to an hour, depending on the task.
+
+### What you'll see
+
+The pipeline prints a line per stage into the session and keeps the full log in `runs/<run_id>/report.md`. Abridged, a passing run reads like this:
+
+```
+[setup] run started on orchestrator/run_20261220_101500 from main
+[product] DONE — <one-line summary of the PRD>
+[prd-review] CLEAR
+[architect] DONE — <one-line summary of the plan>
+[size] standard — <reasons>
+[tester] DONE — 3 test files, 21 cases
+[tester] committed 6b2ce00 (test: <task>)
+[test-reviewer] PASS
+[coder] slice 1/1 DONE — 4 files
+[verify] PASS
+[render-reviewer] PASS
+[adr] DONE — <ADR titles, or none>
+## Result: PASS ✓
+[pr] OPENED https://github.com/OWNER/REPO/pull/N
+```
+
+Then a final message with the branch, the pull request, the Verify table and a "Before you merge" checklist. If a stage fails, the run stops, says why, and prints the `/resume-dev` command to continue with.
+
+Example pull request from the sample run: TODO: add the link.
+
+### Next steps
+
+- [How it works](#how-it-works): stages, gates, retries, resuming a run, and the Verify and render config (`.claude/verify.json` in the target repo).
+- [Pull requests](#pull-requests): what the PR contains, drafts, `--no-pr`.
+- Run it on your own repo: `/run-dev "<task>" --repo <path to your repo>`. [How it works](#how-it-works) says what the repo needs (clean tree, an `origin`, optionally a `.claude/verify.json`); `/setup-render --repo <path>` sets up the render review ahead of time.
+- [Design before dev](#design-before-dev): `/run-design` for UI changes.
+- [Key design decisions](#key-design-decisions) and [Agent behaviour evals](#agent-behaviour-evals).
+
 ## How it works
 
 ```
