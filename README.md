@@ -323,7 +323,7 @@ and `python3 .claude/scripts/orch.py pr <run_id> now` retries.
 
 ## Status
 
-🚧 Prototype in progress — see [`prototype-plan.md`](./prototype-plan.md) for the build roadmap.
+In active use: runs against real repositories pass through every stage and open pull requests. Still evolving; known pipeline gaps are tracked in [`memory.md`](./memory.md). The original build roadmap is kept in [`prototype-plan.md`](./prototype-plan.md).
 
 ## License
 
