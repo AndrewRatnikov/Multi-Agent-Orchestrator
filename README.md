@@ -290,7 +290,7 @@ Full design rationale: [`agent-orchestrator-overview.md`](./agent-orchestrator-o
   commands/        # /run-design, /run-dev, /resume-dev, /verify-branch, /setup-render
   render-tools/    # pinned Playwright for render-capture.mjs (orchestrator side only)
   procedures/      # render-setup.md (used by /setup-render)
-  scripts/         # orch.py (the pipeline driver; tests in scripts/tests/), design.py (/run-design's bookkeeping), repo-digest.sh, check-contract.sh, check-paths.py, autofix.py, run-tests.sh, sandbox-timeout.py, verify.py, render-capture.mjs, render-config.py, run-usage.py, seed-code.py, coder-slices.py, commit-code.py, regen.py, review-delta.py, guard-writes.sh
+  scripts/         # orch.py (the pipeline driver; tests in scripts/tests/), design.py (/run-design's bookkeeping), repo-digest.sh, check-contract.sh, check-paths.py, autofix.py, run-tests.sh, sandbox-timeout.py, verify.py, render-capture.mjs, render-config.py, run-usage.py, runtrace.py (trace.jsonl writer and run report), seed-code.py, coder-slices.py, commit-code.py, regen.py, review-delta.py, guard-writes.sh
 evals/             # agent behaviour evals: run.py, judge-prompt.md, fixtures/, scenarios/
 runs/              # one folder per run, excluded from git
 memory.md          # pipeline-level lessons only
@@ -302,6 +302,54 @@ Knowledge about a **target repo** lives in that repo's `.claude/rules/*.md` (and
 ## Run the tests
 
 `python3 -m pytest` from the project root (offline, no Docker; covers `tests/` and `.claude/scripts/tests/`).
+
+## Run reports
+
+Every run writes `runs/<run_id>/trace.jsonl`, one JSON event per line: for each stage attempt the
+run id, stage, agent, attempt number, start and end time, duration, input and output tokens, cost
+in USD, the verdict `orch.py` gave, the exit code (script stages), and a short reason when it
+failed or retried. A `run_end` line at the end holds the totals. The writer is
+[`runtrace.py`](.claude/scripts/runtrace.py); `orch.py` calls it at stage start, stage end and run
+end, and a tracing error is logged to stderr, never raised. The pull request body gets a **Run
+report** section with this table, and you can print it for any run:
+
+```bash
+python3 .claude/scripts/orch.py report <run_id>
+```
+
+```
+| Stage | Duration | Tokens in / out | Cost | Retries | Verdict |
+|---|--:|--:|--:|--:|---|
+| product | 42s | 38.0k / 4700 | $0.21 | 0 | DONE |
+| architect | 1m 35s | 61.0k / 7200 | $0.38 | 0 | DONE |
+| tester | 2m 00s | 52.0k / 6100 | $0.33 | 0 | DONE |
+| coder | 6m 00s | 340.0k / 23.0k | $1.73 | 1 | DONE |
+| sandbox | 1m 00s | - | - | 1 | PASS |
+| verify | 1m 04s | - | - | 0 | PASS |
+| orchestrator (main session) | - | 420.0k / 18.0k | $0.95 | - | - |
+| **Total** | 12m 21s | 911.0k / 59.0k | $3.60 | 2 | done |
+```
+
+(Illustrative figures.) Things to know:
+
+- **Tokens come from Claude Code's session logs**, the same source as `run-usage.py`, and are filled
+  in when the run finishes: each agent attempt is matched to the subagent call of the same agent
+  inside its time window. "In" is everything sent to the model (uncached, cache write and cache
+  read), so it is mostly cached context. Script stages (`sandbox`, `verify`, `render-capture`) make
+  no model calls and show `-`.
+- **Nothing is invented.** If a figure can't be measured it is `null` in the trace, with the reason
+  next to it (`tokens_reason`, `cost_reason`), and `n/a` in the table. A `+` means only the
+  measured attempts are summed. A run that stops early has no token figures until you run
+  `run-usage.py`; the table then shows `n/a`.
+- **Cost needs a price table.** There is no built-in one, because prices change. Point `ORCH_PRICES`
+  at a JSON file of USD per million tokens, keyed by a fragment of the model name:
+
+  ```json
+  {"sonnet": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0}}
+  ```
+
+  (fill in the real prices). Without it, cost is `n/a`.
+- Older runs have no `trace.jsonl`; `report` says so.
 
 ## Pull requests
 
