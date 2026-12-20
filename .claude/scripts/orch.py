@@ -25,6 +25,9 @@ Usage:
       instruction. Runs without state.json (older runs) are imported from state.md.
   orch.py status <run_id>
       Prints the state summary and the last 20 report lines. Changes nothing.
+  orch.py report <run_id>
+      Prints the run report (one row per stage: duration, tokens, cost, retries, verdict) from
+      runs/<id>/trace.jsonl. Changes nothing.
 
 Instructions (one JSON object on stdout; `say` = lines to show the user first):
   {"action": "spawn", "agent", "model", "effort", "stage", "prompt", "result_file", "then"}
@@ -2365,6 +2368,7 @@ def pr_body(r, draft_reasons):
     if ctx.get("final_checklist"):
         parts += ["## Before you merge", ""] + ["- [ ] " + c for c in ctx["final_checklist"]] + [""]
     parts += ["## ADRs", "", ctx.get("adr_outcome") or "none", ""]
+    parts += runtrace.pr_section(r.path(runtrace.TRACE_NAME)) or []
     parts += ["## Commits", "", log, "",
               "---", "Opened by the AI Orchestrator (run `{}`), after its tests, Verify and reviews passed. "
               "Nothing was merged; that is your call.".format(r.id)]
@@ -2820,6 +2824,19 @@ def cmd_resume(a):
     return r.advance()
 
 
+def cmd_report(a):
+    """The run report table, read from runs/<id>/trace.jsonl. Changes nothing."""
+    run_dir = os.path.join(ROOT, "runs", a.run_id)
+    if not os.path.isdir(run_dir):
+        raise UsageError("no run folder runs/{}".format(a.run_id))
+    events = runtrace.load(os.path.join(run_dir, runtrace.TRACE_NAME))
+    table = runtrace.table(events)
+    if not table:
+        raise UsageError("runs/{}/{} has no finished stages (the run predates run reports, or hasn't "
+                         "completed a stage yet)".format(a.run_id, runtrace.TRACE_NAME))
+    return "# Run report: {}\n\n{}".format(a.run_id, table)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="orch.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -2847,6 +2864,8 @@ def main(argv=None):
     pq.add_argument("mode", choices=["on", "off", "now"])
     stt = sub.add_parser("status")
     stt.add_argument("run_id")
+    rp = sub.add_parser("report")
+    rp.add_argument("run_id")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "start":
@@ -2861,6 +2880,8 @@ def main(argv=None):
             out(cmd_resume(a))
         elif a.cmd == "pr":
             out(cmd_pr(a))
+        elif a.cmd == "report":
+            print(cmd_report(a), end="")
         elif a.cmd == "status":
             r = Run(a.run_id).load(write_import=False)
             print("\n".join(status_lines(r)))

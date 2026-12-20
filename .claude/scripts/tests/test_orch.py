@@ -1532,3 +1532,57 @@ def test_a_broken_trace_does_not_fail_the_run(env, monkeypatch):
     assert inst["action"] == "stop" and inst["status"] == "done"
     assert env.state()["status"] == "done"
     assert not (env.root / "runs" / env.id / "trace.jsonl").exists()
+
+
+def _usage_from_trace(env, model="claude-sonnet-5-5"):
+    """run-usage.py stand-in: writes a usage.json with one subagent invocation per agent attempt, inside
+    that attempt's time window, like the real script finds them in the session logs."""
+    def run(args):
+        invs = [{"label": e["agent"], "models": [model], "input": 5, "cache_write": 100, "cache_write_1h": 0,
+                 "cache_read": 900, "output": 50, "first": e["start"], "last": e["end"]}
+                for e in _ends(env) if e["agent"]]
+        (env.root / "runs" / args[0] / "usage.json").write_text(json.dumps({
+            "run_id": args[0], "invocations": invs,
+            "by_agent": [{"label": "orchestrator (main thread)", "models": [model], "input": 1, "cache_write": 0,
+                          "cache_write_1h": 0, "cache_read": 99, "output": 10}]}))
+        return 0, "## By agent\n| a | b |\n\ntotal_tokens: 100 | weighted: 40"
+    return run
+
+
+def test_pr_body_carries_the_run_report_table(env, tmp_path, monkeypatch):
+    _origin(env, tmp_path)
+    fake = FakeGh()
+    monkeypatch.setattr(orch, "gh", fake)
+    env.fake.on("run-usage.py", _usage_from_trace(env))
+    inst = env.drive(env.start())
+    assert inst["status"] == "done"
+    body = fake.body
+    assert "## Run report" in body
+    rows = [l for l in body.splitlines() if l.startswith("| ") and "Stage" not in l]
+    by = {r.split("|")[1].strip(): r for r in rows}
+    assert "1005 / 50" in by["tester"] or "1.0k" in by["tester"]
+    assert by["tester"].split("|")[-3].strip() == "0" and by["tester"].split("|")[-2].strip() == "DONE"
+    assert "n/a" in by["tester"]                       # no price table: cost is null, not a made-up number
+    assert "| verify |" in body and "no model calls" not in body
+    assert "orchestrator (main session)" in body and "| **Total** |" in body
+    assert body.index("## Run report") < body.index("## Commits")
+    for local in (str(env.root), str(env.repo), "runs/" + env.id + "/"):
+        assert local not in body
+
+
+def test_report_command_prints_the_table(env, capsys):
+    env.drive(env.start())
+    capsys.readouterr()
+    assert orch.main(["report", env.id]) == 0
+    text = capsys.readouterr().out
+    assert text.startswith("# Run report: " + env.id)
+    assert "| Stage | Duration | Tokens in / out | Cost | Retries | Verdict |" in text
+    assert "| coder |" in text and "| **Total** |" in text and "n/a" in text     # fake run: nothing measured
+
+
+def test_report_command_errors(env, capsys):
+    assert orch.main(["report", "nope"]) == 2
+    env.start()
+    capsys.readouterr()
+    assert orch.main(["report", env.id]) == 2          # no stage has finished yet
+    assert "no finished stages" in capsys.readouterr().err
