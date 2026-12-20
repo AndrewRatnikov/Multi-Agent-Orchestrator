@@ -8,11 +8,12 @@
 # to live only in the prompts. Bash can still write files, so the orchestrator
 # also runs `git status --porcelain` on the target repo after each stage.
 
+PY="${PYTHON:-python3}"
 ROLE="$1"
 ROOT="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 
 INPUT=$(cat)
-TARGET=$(printf '%s' "$INPUT" | /usr/bin/python3 -c '
+TARGET=$(printf '%s' "$INPUT" | "$PY" -c '
 import json, os, sys
 d = json.load(sys.stdin)
 ti = d.get("tool_input") or {}
@@ -23,7 +24,7 @@ if p and not os.path.isabs(p):
 print(os.path.normpath(p) if p else "")
 ')
 
-TOOL=$(printf '%s' "$INPUT" | /usr/bin/python3 -c 'import json, sys; print(json.load(sys.stdin).get("tool_name") or "")')
+TOOL=$(printf '%s' "$INPUT" | "$PY" -c 'import json, sys; print(json.load(sys.stdin).get("tool_name") or "")')
 MAX_REWRITE_BYTES=8000
 
 if [ -z "$TARGET" ]; then
@@ -53,7 +54,7 @@ REAL_TARGET="$REAL_DIR${TARGET#"$DIR"}"
 # so resolve it fully; realpath also resolves a dangling link to where it would write.
 SYMLINK_NOTE=""
 if [ -L "$TARGET" ]; then
-  REAL_TARGET=$(/usr/bin/python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$TARGET")
+  REAL_TARGET=$("$PY" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$TARGET")
   SYMLINK_NOTE=" (a symlink to $REAL_TARGET)"
 fi
 
@@ -67,7 +68,7 @@ if [ "$REL" != "$REAL_TARGET" ]; then   # target is inside the orchestrator proj
       # Generated files (runs/<run>/generated.json, written by regen.py) are
       # rebuilt by their generator after the Coder's pass; the Coder never edits them.
       if [ "$ROLE" = "coder" ]; then
-        GEN=$(REL="$REL" ROOT="$REAL_ROOT" /usr/bin/python3 -c '
+        GEN=$(REL="$REL" ROOT="$REAL_ROOT" "$PY" -c '
 import json, os, re
 m = re.match(r"runs/(run_[^/]+)/code/(.+)$", os.environ["REL"])
 if m:
@@ -82,7 +83,7 @@ if m:
 ')
         # Sliced first pass (coder-slices.py): a pass may not do a LATER slice's work,
         # or its context grows back to what slicing is meant to avoid.
-        LATER=$(REL="$REL" ROOT="$REAL_ROOT" /usr/bin/python3 -c '
+        LATER=$(REL="$REL" ROOT="$REAL_ROOT" "$PY" -c '
 import json, os, re
 m = re.match(r"runs/(run_[^/]+)/code/(.+)$", os.environ["REL"])
 if m:
