@@ -1,6 +1,6 @@
 # AI Orchestrator
 
-A spec-driven, test-first multi-agent pipeline for Claude Code. Hand it an idea — it produces a tested, validated branch.
+A spec-driven, test-first multi-agent pipeline for Claude Code. Hand it an idea — it produces a tested, validated branch. New here? Start with the [Quickstart](#quickstart).
 
 ## Quickstart
 
