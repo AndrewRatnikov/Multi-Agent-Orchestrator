@@ -16,3 +16,6 @@ node_modules/
 .vscode/
 *.swp
 __pycache__/
+
+# Machine-specific Claude Code settings
+.claude/settings.local.json
