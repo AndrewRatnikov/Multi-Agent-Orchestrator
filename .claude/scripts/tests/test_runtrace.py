@@ -235,3 +235,11 @@ def test_pr_section_wraps_the_table(tmp_path):
     t.stage_end("tester", verdict="DONE")
     sec = runtrace.pr_section(t.path)
     assert sec[0] == "## Run report" and sec[2].startswith("| Stage |")
+
+
+def test_script_stages_show_a_dash_and_do_not_make_the_totals_partial():
+    events = [ev("coder", i=1000, o=100, cost=0.5), ev("verify", agent=None, dur=30),
+              {"type": "run_end", "status": "done"}]
+    rows = runtrace.table(events).splitlines()
+    assert rows[3] == "| verify | 30s | - | - | 0 | DONE |"
+    assert rows[4] == "| **Total** | 40s | 1000 / 100 | $0.50 | 0 | done |"

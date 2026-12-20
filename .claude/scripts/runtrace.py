@@ -237,9 +237,11 @@ def stage_rows(events):
     for s in order:
         es = by[s]
         r = {"stage": s, "attempts": len(es), "retries": len(es) - 1, "verdict": es[-1].get("verdict") or "?"}
+        model_es = [e for e in es if e.get("agent")]      # script stages make no model calls: nothing to measure
+        r["script"] = not model_es
         for k, field in (("duration_s", "duration_s"), ("input", "input_tokens"), ("output", "output_tokens"),
                          ("cost", "cost_usd")):
-            r[k], r[k + "_partial"] = _sum([e.get(field) for e in es])
+            r[k], r[k + "_partial"] = _sum([e.get(field) for e in (es if k == "duration_s" else model_es)])
         rows.append(r)
     return rows
 
@@ -250,7 +252,7 @@ def totals(events):
     t = {"stages": len(rows), "attempts": sum(r["attempts"] for r in rows), "retries": sum(r["retries"] for r in rows)}
     for k, field in (("duration_s", "duration_s"), ("input_tokens", "input_tokens"),
                      ("output_tokens", "output_tokens"), ("cost_usd", "cost_usd")):
-        vals = [e.get(field) for e in events if e.get("type") == "stage_end"]
+        vals = [e.get(field) for e in events if e.get("type") == "stage_end" and (field == "duration_s" or e.get("agent"))]
         if orch and field != "duration_s":
             vals.append(orch.get(field))
         t[k], partial = _sum(vals)
@@ -286,15 +288,15 @@ def table(events):
     t = totals(events)
     L = ["| Stage | Duration | Tokens in / out | Cost | Retries | Verdict |", "|---|--:|--:|--:|--:|---|"]
 
-    def tok(i, o, p):
-        return "n/a" if i is None else "{} / {}".format(_cell(i, p, _num), _num(o))
+    def tok(i, o, p, script=False):
+        return "-" if script else "n/a" if i is None else "{} / {}".format(_cell(i, p, _num), _num(o))
 
     usd = lambda v: "n/a" if v is None else "${:.2f}".format(v)  # noqa: E731
     for r in rows:
         L.append("| {} | {} | {} | {} | {} | {} |".format(
             r["stage"], _cell(r["duration_s"], r["duration_s_partial"], _dur),
-            tok(r["input"], r["output"], r["input_partial"] or r["output_partial"]),
-            _cell(r["cost"], r["cost_partial"], usd), r["retries"], r["verdict"]))
+            tok(r["input"], r["output"], r["input_partial"] or r["output_partial"], r["script"]),
+            "-" if r["script"] else _cell(r["cost"], r["cost_partial"], usd), r["retries"], r["verdict"]))
     if orch:
         L.append("| orchestrator (main session) | - | {} | {} | - | - |".format(
             tok(orch["input_tokens"], orch["output_tokens"], False), usd(orch.get("cost_usd"))))
