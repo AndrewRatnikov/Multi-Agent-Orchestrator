@@ -25,6 +25,9 @@ Usage:
       instruction. Runs without state.json (older runs) are imported from state.md.
   orch.py status <run_id>
       Prints the state summary and the last 20 report lines. Changes nothing.
+  orch.py report <run_id>
+      Prints the run report (one row per stage: duration, tokens, cost, retries, verdict) from
+      runs/<id>/trace.jsonl. Changes nothing.
 
 Instructions (one JSON object on stdout; `say` = lines to show the user first):
   {"action": "spawn", "agent", "model", "effort", "stage", "prompt", "result_file", "then"}
@@ -58,6 +61,8 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
+import runtrace
+
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.environ.get("ORCH_ROOT") or os.path.dirname(os.path.dirname(SCRIPTS))
 
@@ -70,6 +75,10 @@ LAST_TRY_MODEL, LAST_TRY_EFFORT = "opus", "xhigh"
 # Reviewer output contract: at most this many PRD findings go back to the Product agent.
 MAX_FINDINGS = 7
 LONG_SCRIPTS = {"run-tests.sh", "verify.py", "render-capture.mjs", "repo-digest.sh", "commit-code.py"}
+# Script stages that get a trace line of their own (they cost time but no tokens): script -> stage.
+TRACED_SCRIPTS = {"run-tests.sh": "sandbox", "verify.py": "verify", "render-capture.mjs": "render-capture"}
+# Exit codes that are not simply pass/fail (render-capture: 1 incomplete, 2 skipped).
+SCRIPT_VERDICTS = {"render-capture": {0: "CAPTURED", 1: "INCOMPLETE", 2: "SKIPPED"}}
 MD_FIELDS = ["run_id", "task", "repo", "original_branch", "target_branch", "step", "status",
              "timestamp", "last_artifact", "pause_reason", "retry_count", "verify_retries",
              "render_retries", "render_setup_retries", "coder_slices_done", "architect_retries",
@@ -528,6 +537,7 @@ class Run:
         self.st = None
         self.says = []
         self.long_ran = False
+        self.trace = runtrace.Tracer(self.dir, run_id)
 
     # paths
     def path(self, *p):
@@ -632,7 +642,23 @@ class Run:
     def call(self, script, *args):
         if script in LONG_SCRIPTS:
             self.long_ran = True
-        return call(script, *args)
+        stage = TRACED_SCRIPTS.get(script)
+        if stage:
+            self.trace.stage_start(stage)
+        code, out = call(script, *args)
+        if stage:
+            self.trace_script_end(stage, code, out)
+        return code, out
+
+    def trace_script_end(self, stage, code, out):
+        try:
+            ok = code == 0
+            tail = (out.strip().splitlines() or [""])[-1]
+            verdict = SCRIPT_VERDICTS.get(stage, {}).get(code) or ("PASS" if ok else "FAIL")
+            self.trace.stage_end(stage, verdict=verdict, exit_code=code,
+                                 reason="" if ok else "exit {}: {}".format(code, tail))
+        except Exception as e:  # noqa: BLE001 - tracing never fails a run
+            print("[trace] {}".format(e), file=sys.stderr)
 
     # instructions
     def _pend(self, inst):
@@ -647,6 +673,7 @@ class Run:
                               feedback=self._inline(feedback, stage, n) if feedback else None, note=note, extra=extra)
         rf = self.rel("results", "{}-{}.md".format(stage, n))
         self.st["phase"] = stage + ".wait"
+        self.trace.stage_start(stage, agent)
         return self._pend({"action": "spawn", "agent": agent, "model": model, "effort": effort, "stage": stage,
                            "prompt": prompt, "result_file": rf,
                            "then": self.cmd("result", self.id, stage, rf)})
@@ -682,6 +709,8 @@ class Run:
     def emit(self, inst):
         out = dict(inst)
         out["run_id"] = self.id
+        if inst.get("action") == "stop":
+            self.trace.run_end(inst.get("status"))
         if self.says:
             out["say"] = self.says
         self.says = []
@@ -724,7 +753,9 @@ class Run:
             self.st["pending"] = None
             res = parse_result(text)
             key, ok = VALID[stage]
+            before = self.trace_snapshot()
             if res is None or res.get(key) not in ok:
+                self.trace_stage_end(stage, res, key, before, malformed=True)
                 if stage == "adr":
                     self.report("[adr] NOT WRITTEN — no valid RESULT block")
                     self.ctx["adr_outcome"] = "NOT WRITTEN (no RESULT block)"
@@ -736,6 +767,7 @@ class Run:
                               .format(stage, file, self.id, stage_step(stage)), "failed", "result-malformed")
             else:
                 RESULTS[stage](self, res)
+                self.trace_stage_end(stage, res, key, before)
         else:
             if stage != "answer:" + p["id"]:
                 raise UsageError("waiting for answer:{}, got {}".format(p["id"], stage))
@@ -743,6 +775,42 @@ class Run:
             self.set(status="running", pause_reason="")
             ANSWERS[p["id"].split(":")[0]](self, p["id"], text.strip())
         self.save()
+
+    # trace: what the stage's result led to, read off the state before and after the handler
+    COUNTERS = ("retry_count", "verify_retries", "render_retries", "render_setup_retries", "architect_retries")
+
+    def trace_snapshot(self):
+        return {k: self.st.get(k) or 0 for k in self.COUNTERS}
+
+    def trace_stage_end(self, stage, res, key, before, malformed=False):
+        try:
+            verdict = (res or {}).get(key) if not malformed else None
+            if malformed:
+                outcome, reason = "stopped", "RESULT block missing or malformed"
+            else:
+                pend = self.st.get("pending") or {}
+                if self.st.get("phase") == "stopped" or pend.get("action") == "stop":
+                    outcome = "stopped"
+                elif pend.get("action") == "ask":
+                    outcome = "asked"
+                elif (pend.get("action") == "spawn" and pend.get("stage") == stage) or \
+                        any((self.st.get(k) or 0) > before[k] for k in self.COUNTERS):
+                    outcome = "retry"
+                else:
+                    outcome = "advance"
+                reason = ""
+                if outcome != "advance" or verdict not in ("DONE", "PASS", "CLEAR", "NONE"):
+                    for f in ("failures", "blocking", "findings", "detail", "blocked_reason", "questions"):
+                        v = [x for x in as_list(res.get(f)) if x and x.strip().lower() != "none"] if res else []
+                        if v:
+                            reason = re.sub(r"\s+", " ", v[0]).strip()
+                            break
+                    if not reason and outcome != "advance":
+                        reason = (self.st.get("pause_reason") or "").strip()
+            self.trace.stage_end(stage, verdict=verdict or ("MALFORMED" if malformed else None),
+                                 outcome=outcome, reason=reason)
+        except Exception as e:  # noqa: BLE001 - tracing never fails a run
+            print("[trace] {}".format(e), file=sys.stderr)
 
     # shared steps
     def scope_check(self):
@@ -2219,6 +2287,8 @@ def ph_done(r):
     _, count = git(repo, "rev-list", "--count", "{}..{}".format(orig, br))
     r.report("\n### Commits on {} ({} ahead of {})\n{}".format(br, count, orig, log))
     code, out = r.call("run-usage.py", r.id)
+    if code == 0:
+        runtrace.attach_usage(r.path(runtrace.TRACE_NAME), r.path("usage.json"))
     m = re.search(r"total_tokens:\s*(\d+)\s*\|\s*weighted:\s*(\d+)", out)
     tokens = "{} (weighted {})".format(m.group(1), m.group(2)) if code == 0 and m else "unavailable"
     usage = md_section(read(r.path("usage.md")), "## By agent") if code == 0 else \
@@ -2297,7 +2367,9 @@ def pr_body(r, draft_reasons):
     parts += ["## Render review", "", ctx.get("final_render") or "not run", ""]
     if ctx.get("final_checklist"):
         parts += ["## Before you merge", ""] + ["- [ ] " + c for c in ctx["final_checklist"]] + [""]
-    parts += ["## ADRs", "", ctx.get("adr_outcome") or "none", "", "## Commits", "", log, "",
+    parts += ["## ADRs", "", ctx.get("adr_outcome") or "none", ""]
+    parts += runtrace.pr_section(r.path(runtrace.TRACE_NAME)) or []
+    parts += ["## Commits", "", log, "",
               "---", "Opened by the AI Orchestrator (run `{}`), after its tests, Verify and reviews passed. "
               "Nothing was merged; that is your call.".format(r.id)]
     return public_text(r, "\n".join(parts)) + "\n"
@@ -2752,6 +2824,19 @@ def cmd_resume(a):
     return r.advance()
 
 
+def cmd_report(a):
+    """The run report table, read from runs/<id>/trace.jsonl. Changes nothing."""
+    run_dir = os.path.join(ROOT, "runs", a.run_id)
+    if not os.path.isdir(run_dir):
+        raise UsageError("no run folder runs/{}".format(a.run_id))
+    events = runtrace.load(os.path.join(run_dir, runtrace.TRACE_NAME))
+    table = runtrace.table(events)
+    if not table:
+        raise UsageError("runs/{}/{} has no finished stages (the run predates run reports, or hasn't "
+                         "completed a stage yet)".format(a.run_id, runtrace.TRACE_NAME))
+    return "# Run report: {}\n\n{}".format(a.run_id, table)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="orch.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -2779,6 +2864,8 @@ def main(argv=None):
     pq.add_argument("mode", choices=["on", "off", "now"])
     stt = sub.add_parser("status")
     stt.add_argument("run_id")
+    rp = sub.add_parser("report")
+    rp.add_argument("run_id")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "start":
@@ -2793,6 +2880,8 @@ def main(argv=None):
             out(cmd_resume(a))
         elif a.cmd == "pr":
             out(cmd_pr(a))
+        elif a.cmd == "report":
+            print(cmd_report(a), end="")
         elif a.cmd == "status":
             r = Run(a.run_id).load(write_import=False)
             print("\n".join(status_lines(r)))
