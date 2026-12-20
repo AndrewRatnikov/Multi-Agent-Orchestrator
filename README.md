@@ -155,7 +155,7 @@ and a smoke test (`render-capture.mjs --run-dir … --only after`) must reach a 
 it, with up to 2 fix rounds. On success the run reads its render config from that branch
 (`render_config_ref`) and the handoff checklist says to merge it as its own PR. Setup never fails
 a run: if it can't work, the run carries on and the render review is SKIPPED. To set a repo up
-ahead of time, without a run: `/setup-render --repo ~/Projects/coin-collector-companion`.
+ahead of time, without a run: `/setup-render --repo <path-to-your-repo>`.
 
 Small tasks don't pay for the full ceremony. Right after the Architect, `size-run.py` sizes the
 run from `contract.json`: at most 3 code files, no new package, no sensitive path (schema,
@@ -212,7 +212,7 @@ For changes made outside the pipeline (dependency updates, config tweaks, quick 
 run only the Verify stage on a branch:
 
 ```
-/verify-branch chore/deps-2026-10 --repo ~/Projects/coin-collector-companion
+/verify-branch chore/deps-2026-10 --repo <path-to-your-repo>
 ```
 
 It compares the committed branch with the default branch (or `--base`) and reports the
@@ -246,7 +246,7 @@ never weakened to get a pass. Unattended runs stop at the cap as before.
 For a UI change, start with the design:
 
 ```
-/run-design "rethink signed-in navigation" --repo ~/Projects/coin-collector-companion
+/run-design "rethink signed-in navigation" --repo <path-to-your-repo>
 ```
 
 First, `orch-design-intake` reads the task and the repo cold and lists what only you can answer:
