@@ -188,6 +188,7 @@ def env(tmp_path, monkeypatch, capsys):
     (root / "runs").mkdir(parents=True)
     (root / "memory.md").write_text("# Memory\n\n## Run history\n- old | x\n")
     monkeypatch.setattr(orch, "ROOT", str(root))
+    monkeypatch.setenv("ORCH_KEEP_AWAKE", "0")        # no real caffeinate from the tests
     for k, v in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@example.invalid"),
                  ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@example.invalid")):
         monkeypatch.setenv(k, v)
@@ -1586,3 +1587,146 @@ def test_report_command_errors(env, capsys):
     capsys.readouterr()
     assert orch.main(["report", env.id]) == 2          # no stage has finished yet
     assert "no finished stages" in capsys.readouterr().err
+
+
+# ── Tester BLOCKED, status remarks, sandbox triage, reviewed small runs, type notes ───────────
+
+def _tester_says(env, status_line, extra=""):
+    def run(inst):
+        return env.agents.tester(inst).replace("status: DONE", status_line) + extra
+    return run
+
+
+def test_tester_blocked_pauses_with_its_reason(env):
+    env.responders["tester"] = lambda inst: ("## RESULT\nstatus: BLOCKED\ntest_files: 0\nfiles:\n- none\ngaps:\n- none\n"
+                                             "blocked_reason: the fix belongs in melt.spec.ts, which the plan doesn't list\n")
+    inst = env.drive(env.start())
+    assert inst["action"] == "stop" and inst["status"] == "paused", inst
+    assert "the fix belongs in melt.spec.ts" in inst["message"] and "results/tester-1.md" in inst["message"]
+    assert env.state()["pause_reason"] == "tester-blocked"
+    assert "[tester] BLOCKED — the fix belongs" in env.report() and "malformed" not in env.report()
+    env.responders["tester"] = env.agents.tester
+    assert env.drive(env.cmd("resume", env.id, "--from", "tester"))["status"] == "done"
+
+
+def test_done_with_a_remark_is_done_and_the_remark_is_reported(env):
+    env.responders["tester"] = _tester_says(env, "status: DONE (one plan-listed file not written, see gaps)")
+    assert env.drive(env.start())["status"] == "done"
+    assert "[tester] DONE came with a remark: one plan-listed file not written, see gaps" in env.report()
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("DONE", ("DONE", "")), ("DONE (x)", ("DONE", "x")), ("DONE — x", ("DONE", "x")), ("DONE.", ("DONE", "")),
+    ("DONE | BLOCKED", ("DONE | BLOCKED", "")), ("DONE (really BLOCKED)", ("DONE (really BLOCKED)", "")),
+    ("NOT DONE", ("NOT DONE", "")), ("ALMOST (x)", ("ALMOST (x)", "")), (None, (None, "")),
+])
+def test_split_status(value, expected):
+    assert orch.split_status(value, {"DONE", "BLOCKED"}) == expected
+
+
+def test_a_verdict_with_a_remark_is_still_malformed(env):
+    env.responders["test-reviewer"] = lambda i: "## RESULT\nverdict: PASS (mostly)\n"
+    assert env.drive(env.start())["status"] == "failed"
+    assert env.state()["pause_reason"] == "result-malformed"
+
+
+OLD = "FAIL src/old.spec.ts\n  ● old › depends on the date\n\nTests:       1 failed, 9 passed, 10 total\n"
+OWN = "FAIL tests/thing.test.js\n  ● thing v1\n\nTests:       1 failed, 9 passed, 10 total\n"
+
+
+def _runs(env, *results):
+    """Script run-tests.sh: each result is (code, log) and is used once, in order."""
+    seen, queue = [], list(results)
+
+    def run(args):
+        code, log = queue.pop(0)
+        base = args[4] if len(args) > 4 else None
+        seen.append(base)
+        d = env.root / "runs" / args[1]
+        (d / "logs").mkdir(exist_ok=True)
+        (d / "logs" / "{}.log".format(len(seen))).write_text(log)
+        title = "Baseline test run ({})".format(base) if base else "Test sandbox run"
+        with open(d / "report.md", "a") as f:
+            f.write("\n---\n## {} — now\n\n### Result: x\n\nFull output: `runs/{}/logs/{}.log`\n".format(
+                title, args[1], len(seen)))
+        return code, ""
+    env.fake.on("run-tests.sh", run)
+    return seen
+
+
+def _coders(env):
+    return len([i for i in env.spawned if i["stage"] == "coder"])
+
+
+def test_flaky_test_outside_the_run_costs_no_retry_and_is_listed(env):
+    seen = _runs(env, (1, OLD), (0, ""))
+    inst = env.drive(env.start())
+    assert inst["status"] == "done" and seen == [None, None]
+    assert _coders(env) == 1 and env.state()["retry_count"] == 0
+    assert "Flaky test (failed once" in inst["message"] and "old › depends on the date" in inst["message"]
+
+
+def test_failure_that_is_on_the_base_branch_goes_to_verify(env):
+    seen = _runs(env, (1, OLD), (1, OLD), (1, OLD))
+    assert env.drive(env.start())["status"] == "done"
+    assert seen == [None, None, "main"] and _coders(env) == 1
+    assert "[sandbox] PRE-EXISTING" in env.report() and env.fake.called("verify.py")
+
+
+def test_failure_the_run_caused_in_an_old_test_goes_to_the_coder(env):
+    seen = _runs(env, (1, OLD), (1, OLD), (0, ""), (0, ""))
+    assert env.drive(env.start())["status"] == "done"
+    assert seen == [None, None, "main", None] and _coders(env) == 2
+
+
+def test_failure_in_the_runs_own_tests_goes_straight_to_the_coder(env):
+    seen = _runs(env, (1, OWN), (0, ""))
+    assert env.drive(env.start())["status"] == "done"
+    assert seen == [None, None] and _coders(env) == 2 and "FLAKY" not in env.report()
+
+
+def test_base_branch_fixed_it_since_pauses_for_a_merge(env):
+    inst = env.drive(env.start(), until=spawn_of("coder"))
+    sh("git", "checkout", "-q", "main", cwd=env.repo)
+    (env.repo / "fix.txt").write_text("fixed\n")
+    sh("git", "add", "-A", cwd=env.repo)
+    sh("git", "commit", "-q", "-m", "fix the date", cwd=env.repo)
+    sh("git", "checkout", "-q", "orchestrator/" + env.id, cwd=env.repo)
+    seen = _runs(env, (1, OLD), (1, OLD), (0, ""), (1, OLD), (0, ""))
+    inst = env.drive(inst)
+    assert inst["status"] == "paused" and "Merge `main` into" in inst["message"], inst
+    assert env.state()["pause_reason"] == "base-has-fix" and seen[2] == "main" and len(seen[3]) == 40
+    assert env.drive(env.cmd("resume", env.id, "--from", "sandbox"))["status"] == "done"
+    assert _coders(env) == 1
+
+
+def test_small_run_over_the_file_limit_keeps_the_review(env):
+    env.fake.on("size-run.py", (0, "size: small\nreview: keep\n- 5 code file(s)\n- 5 code files (small allows 3)"))
+    assert env.drive(env.start())["status"] == "done"
+    assert [i["stage"] for i in env.spawned].count("test-reviewer") == 1
+    assert all(i["model"] == "sonnet" for i in env.spawned if i["stage"] in ("tester", "coder"))
+    assert env.state()["size"] == "small"
+
+
+def test_type_errors_reach_the_reviewer_as_advice(env):
+    env.fake.on("test-types.py", (1, "tests/thing.test.js:3: TS2322 wrong type"))
+    assert env.drive(env.start())["status"] == "done"
+    rev = [i for i in env.spawned if i["stage"] == "test-reviewer"]
+    assert "TYPE_ERRORS" in rev[0]["prompt"] and "TS2322 wrong type" in rev[0]["prompt"]
+    assert env.state()["retry_count"] == 0
+
+
+def test_type_check_is_not_run_when_nobody_reviews(env):
+    env.fake.on("size-run.py", (0, "size: small\n- 1 code file"))
+    env.drive(env.start())
+    assert not env.fake.called("test-types.py")
+
+
+def test_keep_awake_holds_while_working_and_releases_when_waiting(env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(orch.keep_awake, "hold", lambda d: calls.append("hold"))
+    monkeypatch.setattr(orch.keep_awake, "release", lambda d: calls.append("release"))
+    inst = env.start()
+    assert calls[-1] == "hold"
+    env.drive(inst)
+    assert calls[-1] == "release"

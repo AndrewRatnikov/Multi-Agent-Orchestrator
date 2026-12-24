@@ -2,7 +2,11 @@
 # run-tests.sh — sandboxed test runner for the AI orchestration pipeline
 #
 # Usage:
-#   run-tests.sh <repo_path> <run_id> [test_command|-] [timeout_seconds|-]
+#   run-tests.sh <repo_path> <run_id> [test_command|-] [timeout_seconds|-] [base_ref]
+#
+#   base_ref: run the same command on that commit as it is, without this run's
+#   code and tests. orch.py uses it to see whether a failure is on the base branch
+#   too. Reported as "## Baseline test run"; logs go to baseline-logs/.
 #
 #   timeout "-" (or empty): sandbox-timeout.py picks it: the repo's verify.json
 #   "sandbox_timeout", else 2x the slowest of this repo's last 5 completed runs
@@ -37,6 +41,7 @@ REPO_PATH="${1:?Usage: run-tests.sh <repo_path> <run_id> <test_command> [timeout
 RUN_ID="${2:?Usage: run-tests.sh <repo_path> <run_id> <test_command> [timeout_seconds]}"
 TEST_CMD="${3:--}"
 TIMEOUT="${4:--}"
+BASE_REF="${5:-}"
 
 ORCHESTRATOR_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 RUN_DIR="$ORCHESTRATOR_ROOT/runs/$RUN_ID"
@@ -47,6 +52,16 @@ TIMESTAMP="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 LOG_DIR="$RUN_DIR/sandbox-logs"
 LOG_FILE="$LOG_DIR/$(date -u +"%Y%m%dT%H%M%SZ").log"
 LOG_REL="runs/$RUN_ID/sandbox-logs/$(basename "$LOG_FILE")"
+TITLE="Test sandbox run"
+if [ -n "$BASE_REF" ]; then
+  # Own folder: sandbox-timeout.py learns run times from sandbox-logs/ only.
+  SANDBOX="$SANDBOX-base"
+  OUTPUT_FILE="/tmp/orchestrator-output-$RUN_ID-base.txt"
+  LOG_DIR="$RUN_DIR/baseline-logs"
+  LOG_FILE="$LOG_DIR/$(date -u +"%Y%m%dT%H%M%SZ").log"
+  LOG_REL="runs/$RUN_ID/baseline-logs/$(basename "$LOG_FILE")"
+  TITLE="Baseline test run ($BASE_REF)"
+fi
 
 # ── Resolve the test command ──────────────────────────────────────────────────
 # "-" means: read it from repo-digest.md. The section is a fenced block; take the
@@ -133,7 +148,7 @@ echo "────────────────────────�
 
 log_report ""
 log_report "---"
-log_report "## Test sandbox run — $TIMESTAMP"
+log_report "## $TITLE — $TIMESTAMP"
 log_report ""
 log_report "- Command: \`$TEST_CMD\`"
 log_report "- Timeout: ${TIMEOUT}s ($TIMEOUT_WHY)"
@@ -162,12 +177,13 @@ fi
 echo "Creating sandbox worktree at $SANDBOX..."
 
 BRANCH="orchestrator-sandbox-$RUN_ID"
-git -C "$REPO_PATH" worktree add "$SANDBOX" HEAD --detach 2>&1 \
+git -C "$REPO_PATH" worktree add "$SANDBOX" "${BASE_REF:-HEAD}" --detach 2>&1 \
   || { echo "ERROR: Failed to create git worktree."; log_report "**ERROR:** git worktree creation failed."; exit 3; }
 
 echo "Worktree created."
 
 # ── Step 3: Copy generated code + tests into worktree ────────────────────────
+if [ -z "$BASE_REF" ]; then
 echo "Copying generated code into sandbox..."
 # Code files mirror the repo structure from root (e.g. code/src/components/Foo.tsx → sandbox/src/components/Foo.tsx)
 cp -r "$RUN_DIR/code/." "$SANDBOX/"
@@ -175,6 +191,7 @@ cp -r "$RUN_DIR/code/." "$SANDBOX/"
 echo "Copying test files into sandbox..."
 # Test files also mirror the repo structure
 cp -r "$RUN_DIR/tests/." "$SANDBOX/"
+fi
 
 # ── Step 4: Install dependencies if node_modules is missing ───────────────────
 if [ ! -d "$SANDBOX/node_modules" ] && [ -f "$SANDBOX/package.json" ]; then
@@ -327,7 +344,9 @@ else
 
   log_report "### Result: FAIL (exit code $EXIT_CODE)"
   log_report ""
-  log_report "**Recommended action:** re-run the Coder with this failure as \`FEEDBACK\`, and point it at the full log."
+  if [ -z "$BASE_REF" ]; then
+    log_report "**Recommended action:** re-run the Coder with this failure as \`FEEDBACK\`, and point it at the full log."
+  fi
   log_report ""
   log_report "Summary:"
   log_report '```'
@@ -344,7 +363,7 @@ echo "Result written to $REPORT"
 
 # ── Step 8: Write result tag to state.md ──────────────────────────────────────
 STATE_FILE="$RUN_DIR/state.md"
-if [ -f "$STATE_FILE" ]; then
+if [ -z "$BASE_REF" ] && [ -f "$STATE_FILE" ]; then
   # Update last_artifact and timestamp; caller (run-dev) handles step/status update
   sed -i.bak "s|^last_artifact:.*|last_artifact: runs/$RUN_ID/code/|" "$STATE_FILE"
   sed -i.bak "s|^timestamp:.*|timestamp: $TIMESTAMP|" "$STATE_FILE"

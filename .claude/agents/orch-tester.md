@@ -43,7 +43,8 @@ Read:
 3. **Tests only.** No implementation code.
 4. **No real network or filesystem.** Mock all external calls.
 5. **Every test has a falsifiable assertion.** For computed values, use at least two input combinations whose outputs differ.
-6. **Extending an existing test file:** the orchestrator copies `tests/` over the repo, so your version *replaces* the file. Copy the existing file's content in full and add to it; never drop existing tests.
+6. **No real clock and no accidental order.** If the code compares a date with now (stale, overdue, "this month"), freeze the clock in the test; a fixed date next to the real clock passes today and fails later. If a list is sorted, give the fixtures sort keys that differ, so a tie can't change the order from run to run.
+7. **Extending an existing test file:** the orchestrator copies `tests/` over the repo, so your version *replaces* the file. Copy the existing file's content in full and add to it; never drop existing tests.
 
 ## Process
 
@@ -55,6 +56,13 @@ Read:
    - [ ] Every import path, testid and prop matches the contract character for character
    - [ ] Every acceptance criterion has at least one test
    - [ ] No test can be satisfied by a hard-coded return value
+   - [ ] For each test, name one wrong implementation it catches: rounded instead of exact, first or last item instead of the most frequent, a component that exists but is never mounted, a job that is never registered. If you can't, the test proves nothing.
+   - [ ] "X does not happen" tests first wait until the data that could cause X has loaded, and "X is absent" tests also assert what is shown instead
+   - [ ] Every expected literal (price, copy, format) that the PRD calls unchanged is copied from the repo's current file, per language, not from memory
+   - [ ] "Unchanged" text is asserted in full, in every language, not by a fragment
+   - [ ] Database fixtures satisfy the schema's unique constraints and required columns (read the schema)
+   - [ ] Mocks pass through every prop a test queries by, `data-testid` included, and are typed as the library types the real thing
+   - [ ] Every file the plan's table gives the Tester exists under `runs/{RUN_ID}/tests/`, large extended files included: list the folder and compare
    - [ ] No real network or filesystem access
    - [ ] Fixtures pass the environment's own validation (real UUIDs, emails the browser accepts, etc., per the repo's rules)
    - [ ] All CONTRACT_GAPs are listed at the top of their files
@@ -64,9 +72,14 @@ Read:
 
 ## Finish
 
+`status` is exactly one word: `DONE` or `BLOCKED`. Put remarks in `gaps`, never on the `status` line.
+
+- `DONE`: you wrote what was asked, or nothing needed writing. A name missing from the contract is a gap, not a block.
+- `BLOCKED`: you were asked for something you can't do within these rules, e.g. the fix is in a file the plan doesn't list, or the plan's own checks forbid it. Write nothing for that part and say in `blocked_reason` what is wrong, the exact fix and where it belongs. The orchestrator pauses the run and shows it to the user.
+
 ```
 ## RESULT
-status: DONE
+status: DONE | BLOCKED
 test_files: {N}
 test_cases: {N}
 criteria_covered: {N}/{total}
@@ -75,4 +88,5 @@ files:
 - tests/{path}
 gaps:
 - {each CONTRACT_GAP, or "none"}
+blocked_reason: {only with BLOCKED}
 ```

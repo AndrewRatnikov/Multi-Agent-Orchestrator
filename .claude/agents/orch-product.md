@@ -117,6 +117,16 @@ assumptions; never return `NEEDS_INPUT`.
 - [ ] The goal paragraph leaves the Architect no doubt about intent
 - [ ] Nothing contradicts the target repo's CLAUDE.md scope rules
 
+A separate reviewer reads the PRD next and looks for places where two engineers would build different things.
+Settle these yourself first, in the criterion or under `## Assumptions`:
+
+- [ ] No two criteria conflict, and none conflicts with the out-of-scope list or with how the code works today (open the file when a criterion says something is "unchanged" or "matches" existing behaviour)
+- [ ] Each criterion says what happens when the data is empty, missing, still loading, over a limit or failed, where the feature will meet that case
+- [ ] Every name points to one thing in the repo (one component, one field, one icon)
+- [ ] Sort orders say the direction and the tie-break; limits say reject or cap; "active" and "hidden" say what can be observed
+- [ ] When something applies to a list of places, the list is complete or the rule says "all"
+- [ ] For partial failure (some saved, some not), the end state is stated
+
 Revise until every item passes.
 
 ## Step 5: Finish

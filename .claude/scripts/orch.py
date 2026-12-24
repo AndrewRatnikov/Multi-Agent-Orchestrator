@@ -61,6 +61,8 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
+import failures
+import keep_awake
 import runtrace
 
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
@@ -74,7 +76,7 @@ CAP = 2
 LAST_TRY_MODEL, LAST_TRY_EFFORT = "opus", "xhigh"
 # Reviewer output contract: at most this many PRD findings go back to the Product agent.
 MAX_FINDINGS = 7
-LONG_SCRIPTS = {"run-tests.sh", "verify.py", "render-capture.mjs", "repo-digest.sh", "commit-code.py"}
+LONG_SCRIPTS = {"run-tests.sh", "test-types.py", "verify.py", "render-capture.mjs", "repo-digest.sh", "commit-code.py"}
 # Script stages that get a trace line of their own (they cost time but no tokens): script -> stage.
 TRACED_SCRIPTS = {"run-tests.sh": "sandbox", "verify.py": "verify", "render-capture.mjs": "render-capture"}
 # Exit codes that are not simply pass/fail (render-capture: 1 incomplete, 2 skipped).
@@ -96,7 +98,7 @@ VALID = {"product": ("status", {"DONE", "NEEDS_INPUT"}),
          "prd-review": ("verdict", {"CLEAR", "AMBIGUOUS", "BLOCKED"}),
          "architect": ("status", {"DONE", "NEEDS_INPUT"}),
          "render-setup": ("status", {"DONE", "NEEDS_INPUT", "BLOCKED"}),
-         "tester": ("status", {"DONE"}),
+         "tester": ("status", {"DONE", "BLOCKED"}),
          "test-reviewer": ("verdict", {"PASS", "FAIL", "BLOCKED"}),
          "coder": ("status", {"DONE", "CONTRACT_MISMATCH"}),
          "render-reviewer": ("verdict", {"PASS", "FAIL", "BLOCKED"}),
@@ -104,6 +106,9 @@ VALID = {"product": ("status", {"DONE", "NEEDS_INPUT"}),
 
 ESCALATION_NOTE = ("This run was sized small and skipped this review; review the committed "
                    "tests before the retry.")
+TYPE_NOTE = ("TYPE_ERRORS (advice, from the repo's typecheck run on these tests before any implementation exists). For each, "
+             "decide whether the test itself is wrong (FAIL it under B4) or the error only means the code isn't "
+             "written yet (ignore it):\n")
 VERIFY_TESTER_NOTE = ("This pass only fixes lint/type errors from Verify; confirm no assertion "
                       "was weakened, removed or loosened.")
 
@@ -485,6 +490,21 @@ def parse_result(text):
     return res
 
 
+STATUS_NOTE_RE = re.compile(r"^([A-Z_]+)\s*(?:\((.*)\)\.?|(?:[—–:;,.]|-\s)\s*(.*))$", re.S)
+
+
+def split_status(value, allowed):
+    """(status, note) for a `status:` line with a remark on it: "DONE (one file not written)" is DONE plus a note.
+    Left alone, so it still counts as malformed, when the remark names another allowed status."""
+    m = STATUS_NOTE_RE.match(value) if isinstance(value, str) else None
+    if not m or m.group(1) not in allowed:
+        return value, ""
+    note = (m.group(2) or m.group(3) or "").strip()
+    if any(re.search(r"\b{}\b".format(w), note) for w in allowed):
+        return value, ""
+    return m.group(1), note
+
+
 def _key_follows(lines, i):
     """True if a `key: value` line follows before the block ends (a fence, a `## ` heading, the end)."""
     for line in lines[i:]:
@@ -709,6 +729,10 @@ class Run:
     def emit(self, inst):
         out = dict(inst)
         out["run_id"] = self.id
+        if inst.get("action") in ("stop", "ask"):
+            keep_awake.release(self.dir)
+        else:
+            keep_awake.hold(self.dir)
         if inst.get("action") == "stop":
             self.trace.run_end(inst.get("status"))
         if self.says:
@@ -753,6 +777,11 @@ class Run:
             self.st["pending"] = None
             res = parse_result(text)
             key, ok = VALID[stage]
+            # Only for `status`: a reviewer's `verdict` is a gate, so it stays an exact word.
+            if res is not None and key == "status":
+                res[key], remark = split_status(res.get(key), ok)
+                if remark:
+                    self.report("[{}] {} came with a remark: {}".format(stage, res[key], remark))
             before = self.trace_snapshot()
             if res is None or res.get(key) not in ok:
                 self.trace_stage_end(stage, res, key, before, malformed=True)
@@ -1170,6 +1199,9 @@ def ph_sizing(r):
         else:
             size, reasons = "standard", ["size-run error: " + out.strip().splitlines()[-1] if out.strip() else "size-run error"]
         r.st["size"], r.st["size_reasons"] = size, reasons
+        r.ctx["small_review"] = code == 0 and "review: keep" in out.splitlines()
+        if r.ctx["small_review"]:
+            reasons.append("small, but the test review still runs")
         r.report("[size] {} — {}".format(size, "; ".join(reasons)))
     tail = r.ctx.pop("contract_tail", "")
     r.say("Run size: **{}** ({})".format(r.st["size"], "; ".join(r.st["size_reasons"])))
@@ -1447,6 +1479,17 @@ def res_tester(r, res):
     if stop:
         return stop
     gaps = as_list(res.get("gaps"))
+    if res["status"] == "BLOCKED":
+        why = as_text(res.get("blocked_reason")).strip() or "\n".join("- " + g for g in gaps) or "no reason given"
+        r.report("[tester] BLOCKED — {}".format(why))
+        r.set(step="tester")
+        return r.stop("The Tester can't do what it was asked without breaking a rule of the run:\n\n{}\n\nDecide how "
+                      "to fix the cause (its full report: runs/{}/results/tester-{}.md). If the plan or contract must "
+                      "change, edit it or `/resume-dev {} --from architect`. If the fix belongs on `{}`, merge it "
+                      "there, merge `{}` into `{}`, then `/resume-dev {} --from sandbox` if the code is written, "
+                      "else `--from tester`.".format(
+                          why, r.id, r.ctx.get("spawns", {}).get("tester", 1), r.id, r.st["original_branch"],
+                          r.st["original_branch"], r.st["target_branch"], r.id), "paused", "tester-blocked")
     r.ctx["tester_gaps"] = gaps
     r.report("[tester] DONE — {} test files, {} cases, {} contract gaps\n{}".format(
         res.get("test_files", "?"), res.get("test_cases", "?"), res.get("contract_gaps", len(gaps)),
@@ -1515,6 +1558,23 @@ def ph_tester_commit(r):
         r.report("[tester] committed {} ({})".format(sha, msg.splitlines()[0]))
     else:
         r.report("[tester] tests unchanged, nothing to commit")
+    r.st["phase"] = "tester.types" if staged != 0 and review_runs(r) else "4a"
+
+
+def review_runs(r):
+    """False when the LLM test review is skipped for this run's size (nothing is deferred to it)."""
+    return not r.small() or bool(r.ctx.get("small_review") or r.ctx.get("deferred"))
+
+
+def ph_tester_types(r):
+    """Type errors in the new tests, as advice for the test-reviewer. Never a verdict."""
+    code, out = r.call("test-types.py", r.repo, r.id)
+    r.ctx.pop("type_note", None)
+    if code == 1 and out.strip():
+        r.report("[test-types] possible type errors in the tests, passed to the test-reviewer:\n" + out.strip())
+        r.ctx["type_note"] = TYPE_NOTE + out.strip()
+    else:
+        r.report("[test-types] {}".format((out.strip().splitlines() or ["no output"])[-1]))
     r.st["phase"] = "4a"
 
 
@@ -1586,7 +1646,7 @@ def ph_4b(r):
         touch(r.path(".test_reviewer_passed_at"))
         r.ctx["review_skipped"] = True
         return after_review_pass(r)
-    if r.small() and not r.ctx.get("deferred"):
+    if not review_runs(r):
         r.report("[test-reviewer] SKIPPED — small run (mechanical check 4a passed)")
         touch(r.path(".test_reviewer_passed_at"))
         r.ctx["review_skipped"] = True
@@ -1610,6 +1670,9 @@ def ph_4b(r):
             note_parts.append(delta)
         elif code == 3:
             r.report("[review-delta] ERROR — {} (running a full review)".format(out.strip()))
+    types = r.ctx.pop("type_note", None)
+    if types:
+        note_parts.append(types)
     extra = r.ctx.pop("review_note", None)
     if extra:
         note_parts.append(extra)
@@ -1937,6 +2000,11 @@ def ph_sandbox(r):
     code, out = r.call("run-tests.sh", r.repo, r.id, "-")
     r.st["last_artifact"] = r.rel("code") + "/"
     if code == 0:
+        flaky = r.ctx.pop("sandbox_rerun", None)
+        if flaky:
+            r.ctx["flaky_tests"] = sorted(set(r.ctx.get("flaky_tests") or []) | set(flaky))
+            r.report("[sandbox] FLAKY — failed once, then passed with nothing changed; no retry was used:\n" +
+                     "\n".join("- " + t for t in flaky))
         r.ctx.pop("last_feedback", None)
         r.set(step="verify")
         r.st["phase"] = "verify"
@@ -1958,11 +2026,86 @@ def ph_sandbox(r):
         r.st["phase"] = "4b"
         return None
     if code == 1:
-        m = re.search(r"Full output: `([^`]+)`", entry)
-        fb = entry.strip() + ("\n\nFull test output: {}".format(m.group(1)) if m else "")
-        return r.to_coder(None, fb, "address sandbox failures", "Coder",
-                          "Tests failed. Retrying Coder with failure output as feedback (attempt {n}/2)...",
-                          "the sandbox failed and routed work to the Coder")
+        failed = sandbox_failures(r, entry)
+        if failed and not any(is_run_file(r, f) for f in failed["files"]):
+            # Only tests this run didn't touch failed. Before it costs the Coder a retry, find out whether they
+            # are flaky (run again) or broken on the base branch too. One step per orch.py call: each is long.
+            if not r.ctx.get("sandbox_rerun"):
+                r.ctx["sandbox_rerun"] = sorted(failed["tests"])
+                r.report("[sandbox] only tests this run didn't change failed; running once more before blaming the code")
+                r.say("Only tests outside this run failed. Running the sandbox once more to rule out a flaky test...")
+                return None
+            r.ctx.pop("sandbox_rerun", None)
+            r.say("The same kind of failure again. Checking whether it is on `{}` too...".format(r.st["original_branch"]))
+            r.st["phase"] = "sandbox.base"
+            return None
+        r.ctx.pop("sandbox_rerun", None)
+        return sandbox_to_coder(r, entry)
+    r.ctx.pop("sandbox_rerun", None)
+    return sandbox_broken(r, code, out, entry)
+
+
+def sandbox_failures(r, entry):
+    m = re.search(r"Full output: `([^`]+)`", entry) or re.search(r"full output: `([^`]+)`", entry)
+    return failures.parse(read(os.path.join(ROOT, m.group(1)))) if m else None
+
+
+def is_run_file(r, rel):
+    """True when the run wrote or changed this file (the Tester's, or a test file in the Coder's code/)."""
+    rel = re.sub(r"^\./", "", rel)
+    for base in (r.path("tests"), r.path("code")):
+        for d, _, names in os.walk(base):
+            for n in names:
+                full = os.path.relpath(os.path.join(d, n), base).replace(os.sep, "/")
+                if full == rel or full.endswith("/" + rel) or rel.endswith("/" + full):
+                    return True
+    return False
+
+
+def ph_sandbox_base(r):
+    """The sandbox failed twice, only in tests this run didn't touch: do they fail on the base branch as well?"""
+    entry = latest_section(r, "## Test sandbox run")
+    failed = sandbox_failures(r, entry)
+    orig = r.st["original_branch"]
+    ref = r.ctx.pop("base_ref", None) or orig
+    r.long_ran = True
+    code, _ = call("run-tests.sh", r.repo, r.id, "-", "-", ref)     # not self.call: no sandbox line in the trace
+    base = sandbox_failures(r, latest_section(r, "## Baseline test run")) if code == 1 else None
+    names = "\n".join("- " + t for t in sorted(failed["tests"])) if failed else ""
+    if failures.covered_by(failed, base):
+        if ref == orig:
+            r.report("[sandbox] PRE-EXISTING — these fail on `{}` too, so no retry was used; Verify decides what "
+                     "this branch adds:\n{}".format(orig, names))
+            r.say("These tests already fail on `{}`, without this run's code. Going on to Verify, which reports "
+                  "them as not checked:\n{}".format(orig, names))
+            r.ctx.pop("last_feedback", None)
+            r.set(step="verify")
+            r.st["phase"] = "verify"
+            return None
+        r.report("[sandbox] FIXED ON {} — the branch is behind:\n{}".format(orig, names))
+        r.set(step="sandbox")
+        return r.stop("These tests were already broken when this run started, and `{0}` has the fix since:\n{1}\n\n"
+                      "Merge `{0}` into `{2}` in {3}, then `/resume-dev {4} --from sandbox`. No retry was used."
+                      .format(orig, names, r.st["target_branch"], r.repo, r.id), "paused", "base-has-fix")
+    if ref == orig:
+        c1, start = git(r.repo, "merge-base", orig, r.st["target_branch"])
+        c2, tip = git(r.repo, "rev-parse", orig)
+        if c1 == 0 and c2 == 0 and start != tip:
+            r.ctx["base_ref"] = start         # the base moved since the branch started: look there as well
+            return None
+    r.report("[sandbox] not on the base branch: the failure comes from this run")
+    return sandbox_to_coder(r, entry)
+
+
+def sandbox_to_coder(r, entry):
+    m = re.search(r"[Ff]ull output: `([^`]+)`", entry)
+    fb = entry.strip() + ("\n\nFull test output: {}".format(m.group(1)) if m else "")
+    return r.to_coder(None, fb, "address sandbox failures", "Coder",
+                      "Tests failed. Retrying Coder with failure output as feedback (attempt {n}/2)...",
+                      "the sandbox failed and routed work to the Coder")
+
+
+def sandbox_broken(r, code, out, entry):
     tc = test_command(r)
     hint = ""
     if not tc or tc.upper() == "UNKNOWN" or "```" in tc:
@@ -2534,6 +2677,8 @@ def handoff_checklist(r, vmd, ref, orig):
     m = re.search(r"manual[^\n]*\n((?:\s*[-*] .*\n?)+)", ver, re.I)
     if m:
         items += ["Manual check: " + l.strip()[2:] for l in m.group(1).splitlines() if l.strip()]
+    items += ["Flaky test (failed once in the sandbox, then passed with nothing changed): " + t
+              for t in r.ctx.get("flaky_tests") or []]
     items += ["Render note: " + n for n in r.ctx.get("render_notes", [])]
     items += ["Update " + s for s in r.ctx.get("stale_docs", [])]
     if (r.ctx.get("adr_outcome") or "").startswith("NOT WRITTEN"):
@@ -2562,9 +2707,9 @@ PHASES = {
     "sizing": ph_sizing, "render-setup": ph_render_setup, "render-setup.recheck": ph_render_recheck,
     "rs.start": ph_rs_start, "rs.agent": ph_rs_agent, "rs.apply": ph_rs_apply, "rs.smoke": ph_rs_smoke,
     "tester.enter": ph_tester_enter, "tester": ph_tester, "tester.paths": ph_tester_paths,
-    "tester.commit": ph_tester_commit, "4a": ph_4a, "4b": ph_4b,
+    "tester.commit": ph_tester_commit, "tester.types": ph_tester_types, "4a": ph_4a, "4b": ph_4b,
     "coder.enter": ph_coder_enter, "coder": ph_coder, "coder.slice": ph_coder_slice, "coder.done": ph_coder_done,
-    "5b": ph_5b, "sandbox": ph_sandbox, "verify": ph_verify, "render": ph_render,
+    "5b": ph_5b, "sandbox": ph_sandbox, "sandbox.base": ph_sandbox_base, "verify": ph_verify, "render": ph_render,
     "adr": ph_adr, "adr.retry": ph_adr_retry, "done": ph_done, "pr": ph_pr,
 }
 RESULTS = {"product": res_product, "prd-review": res_prd_review, "architect": res_architect, "render-setup": res_render_setup,
@@ -2771,7 +2916,7 @@ def cmd_resume(a):
     st["pending"] = None
     ctx = r.ctx
     for k in ("deferred", "coder_mode", "timeout_review", "verify_coder", "lockfile_tried", "boost", "triage",
-              "cite_retry"):
+              "cite_retry", "sandbox_rerun", "base_ref", "type_note"):
         ctx.pop(k, None)
     if frm in ("product", "prd-review"):
         ctx.pop("prd_reviewed", None)   # a new or re-reviewed PRD gets its ambiguity hunt

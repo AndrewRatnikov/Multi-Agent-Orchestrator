@@ -76,6 +76,13 @@ What `resume` does, so you can explain it (you don't do any of it yourself):
 - **Reviewer BLOCKED** (`pause_reason: reviewer-blocked`): a reviewer couldn't read an input; the
   stop message names it. Fix that, then resume from the step it names.
 
+- **Tester BLOCKED** (`pause_reason: tester-blocked`): the Tester was asked for something its rules
+  don't allow, e.g. a fix in a file the plan doesn't list. The stop message has its diagnosis and
+  the ways to continue. The choice is the user's; don't make the fix unasked.
+- **The base branch has the fix** (`pause_reason: base-has-fix`): the failing tests were already
+  broken when the run started, and the original branch fixed them since. Once the user has merged it
+  into the run's branch, `--from sandbox`. No retry was used.
+
 ## Completion
 
 Near the end comes a `do` with `"kind": "gotchas"`: handle it exactly as in `run-dev.md`

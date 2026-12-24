@@ -164,7 +164,22 @@ its `.claude/verify.json`), no user answers and no ADR-worthy decision make it *
 run skips the LLM Test-Reviewer and runs the Tester and Coder on Sonnet; every mechanical gate
 (contract checks, sandbox, Verify, render review) still runs. The first sign of trouble (any
 retry, a contract mismatch, a failed gate) escalates it to standard, and the skipped review
-runs then. `--size small|full` overrides the rules.
+runs then. `--size small|full` overrides the rules. A run that is over the file limit by at most
+double, with no other reason to be standard, is small too, but keeps the Test-Reviewer.
+
+**A failing sandbox isn't always the run's fault.** When only tests the run didn't touch fail,
+`orch.py` runs the sandbox once more. If it passes, the test is flaky: the run goes on and the pull
+request lists it. If it fails again, the same command runs on the original branch: a failure that is
+there too goes on to Verify, which reports it as not checked, and one that the original branch has
+fixed since pauses the run and asks you to merge. None of these uses a retry. Anything `orch.py`
+can't name for certain goes to the Coder, as before.
+
+**Tests are type-checked before the review**, with the repo's own typecheck step from `verify.json`.
+The errors are advice for the Test-Reviewer, since the code doesn't exist yet.
+
+**The Mac stays awake while a run works** (`caffeinate -i`, renewed at each step, two hours at most),
+and may sleep when the run stops or waits for you. Closing the lid still puts it to sleep.
+`ORCH_KEEP_AWAKE=0` turns this off.
 
 Decisions get written down where the code lives. The Architect reads the target repo's
 `docs/adr/` before planning (an accepted ADR binds it like a rule) and lists the plan's own
@@ -290,7 +305,7 @@ Full design rationale: [`agent-orchestrator-overview.md`](./agent-orchestrator-o
   commands/        # /run-design, /run-dev, /resume-dev, /verify-branch, /setup-render
   render-tools/    # pinned Playwright for render-capture.mjs (orchestrator side only)
   procedures/      # render-setup.md (used by /setup-render)
-  scripts/         # orch.py (the pipeline driver; tests in scripts/tests/), design.py (/run-design's bookkeeping), repo-digest.sh, check-contract.sh, check-paths.py, autofix.py, run-tests.sh, sandbox-timeout.py, verify.py, render-capture.mjs, render-config.py, run-usage.py, runtrace.py (trace.jsonl writer and run report), seed-code.py, coder-slices.py, commit-code.py, regen.py, review-delta.py, guard-writes.sh
+  scripts/         # orch.py (the pipeline driver; tests in scripts/tests/), design.py (/run-design's bookkeeping), repo-digest.sh, check-contract.sh, check-paths.py, autofix.py, run-tests.sh, sandbox-timeout.py, verify.py, render-capture.mjs, failures.py (names the failing tests), test-types.py (type-checks the tests), keep_awake.py, render-config.py, run-usage.py, runtrace.py (trace.jsonl writer and run report), seed-code.py, coder-slices.py, commit-code.py, regen.py, review-delta.py, guard-writes.sh
 evals/             # agent behaviour evals: run.py, judge-prompt.md, fixtures/, scenarios/
 runs/              # one folder per run, excluded from git
 memory.md          # pipeline-level lessons only
