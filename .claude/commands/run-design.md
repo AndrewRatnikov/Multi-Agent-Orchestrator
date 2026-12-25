@@ -33,6 +33,10 @@ Parse as:
 - everything before the first `--` flag is the **task** (TASK);
 - `--repo <path>`: the target repo (REPO), default `$(pwd)`; `~` allowed;
 - `--options <n>`: how many options, 2–3 (default 3; fewer if the task only has one sensible shape);
+- `--worktree`: work in a git worktree of its own instead of REPO's folder, and commit the brief on a new
+  `design/…` branch, so the user's checkout is never touched. Pass it also when the user asks for a
+  separate worktree or git tree in words;
+- `--base-branch <name>` (only with `--worktree`): start from this local branch, not the default one;
 - `--finish <DESIGN_ID> [A|B|C]`: skip to Finish for an existing design.
 
 If TASK is empty and there's no `--finish`, ask the user what they want designed and wait.
@@ -56,11 +60,15 @@ Don't fall back to a local HTML file: the point of this command is the canvas.
 ### 1. Start
 
 ```bash
-python3 .claude/scripts/design.py start --repo "{REPO}" --task "{TASK}"
+python3 .claude/scripts/design.py start --repo "{REPO}" --task "{TASK}" [--worktree [--base-branch {NAME}]]
 ```
 
 It prints `id` (DESIGN_ID), `canvas_root` (the scratch root for the canvas files) and
 `artboards_dir`. Use exactly these.
+
+It also prints `repo`: **that path is REPO from here on**, in every step and every agent prompt. With
+`--worktree` it is the new worktree, not the folder the user named. Tell the user which branch
+(`base`) it started from.
 
 ### 1b. Ask what only the user can answer
 
@@ -167,7 +175,8 @@ Stop. Don't write the brief before the user has chosen.
 ### 5. Find the design and the choice
 
 `python3 .claude/scripts/design.py show {DESIGN_ID}` (with `--finish`, or the id from this
-conversation). It refuses an unknown id: say so and stop.
+conversation). It refuses an unknown id: say so and stop. Take REPO from
+its `repo` (a design started with `--worktree` keeps its worktree; no flag needed here).
 
 The choice: the letter the user gave. If none, `read_comments` on the canvas; a clear pick in the
 user's own comments counts (tell them which comment you took it from). Otherwise ask, with
@@ -270,11 +279,16 @@ python3 .claude/scripts/design.py commit {DESIGN_ID} --slug {slug}
 It copies the brief to `docs/design/{date}_{slug}.md` and the chosen artboards to
 `docs/design/{date}_{slug}/` in the target repo, and commits only those paths on the repo's current
 branch as `docs(design): …` (`/run-dev` needs a clean repo). It refuses a brief that doesn't link
-the canvas or name the chosen option, an unreviewed brief, or missing artboards. With
+the canvas or name the chosen option, an unreviewed brief, or missing artboards. For a design
+started with `--worktree` that branch is its own `design/…` branch, and the worktree is removed afterwards. With
 `untouched_changes: true`, tell the user their other uncommitted changes were left alone.
 
-Finish with: the brief's path, the branch and commit, and the next command:
+Finish with: the brief's path, the branch and commit, and the next command, with the
+`run_dev` arguments `commit` printed, unchanged:
 
 ```
-/run-dev "Implement docs/design/{file}.md" --repo {REPO}
+/run-dev {run_dev}
 ```
+
+After `--worktree`, also say that the brief is only on the `design/…` branch for now: the `/run-dev` command
+starts from it, and its pull request will include the brief.

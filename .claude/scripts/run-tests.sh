@@ -155,7 +155,7 @@ log_report "- Timeout: ${TIMEOUT}s ($TIMEOUT_WHY)"
 log_report ""
 
 # ── Step 1: Verify inputs ─────────────────────────────────────────────────────
-if [ ! -d "$REPO_PATH/.git" ]; then
+if [ ! -e "$REPO_PATH/.git" ]; then   # a file, not a folder, in a worktree
   echo "ERROR: $REPO_PATH is not a git repository."
   log_report "**ERROR:** repo path is not a git repository: $REPO_PATH"
   exit 3

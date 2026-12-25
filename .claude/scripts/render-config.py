@@ -63,6 +63,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from ui_files import short_list, ui_files  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import worktree  # noqa: E402
+
 ORCH_ROOT = os.path.dirname(os.path.dirname(HERE))
 OPTOUT_FILE = os.path.join(ORCH_ROOT, "repo-notes", "render-optout.json")
 
@@ -119,7 +122,8 @@ def read_state(run_dir):
 
 
 def repo_key(repo):
-    return os.path.realpath(repo)
+    # A run in its own worktree shares the opt-out of the repo it belongs to.
+    return os.path.realpath(worktree.main_checkout(repo))
 
 
 def load_optouts():

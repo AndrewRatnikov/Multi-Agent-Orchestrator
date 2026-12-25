@@ -80,15 +80,17 @@ def pinned(repo, original):
 
 
 def resolve(repo, run_id):
-    repo = os.path.realpath(repo)
-    original = read_state(os.path.join(ORCH_ROOT, "runs", run_id)).get("original_branch") or "main"
-    p = pinned(repo, original)
+    state = read_state(os.path.join(ORCH_ROOT, "runs", run_id))
+    p = pinned(os.path.realpath(repo), state.get("original_branch") or "main")
+    # A run in its own worktree (--worktree) still belongs to the repo it was started for.
+    repo = os.path.realpath(state.get("main_repo") or repo)
     if p:
         return p, "verify.json sandbox_timeout"
 
     logs = []
     for run_dir in glob.glob(os.path.join(ORCH_ROOT, "runs", "*")):
-        rp = read_state(run_dir).get("repo")
+        st = read_state(run_dir)
+        rp = st.get("main_repo") or st.get("repo")
         if not rp or os.path.realpath(rp) != repo:
             continue
         logs += glob.glob(os.path.join(run_dir, "sandbox-logs", "*.log"))

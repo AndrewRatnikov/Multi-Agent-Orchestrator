@@ -18,9 +18,14 @@ $ARGUMENTS
 ```
 
 Parse `$ARGUMENTS` as:
-- everything before `--repo` / `--size` is the **task description** (TASK);
+- everything before the first `--` flag is the **task description** (TASK);
 - `--repo <path>` is the target repository (REPO), default `$(pwd)`;
 - `--size small|full` (optional) overrides the automatic run size;
+- `--worktree` (optional): the run works in a git worktree of its own instead of REPO's folder, so the
+  user can keep working there (uncommitted changes are fine) and runs can go in parallel. It starts
+  from the default branch. Pass it also when the user asks for a separate worktree or git tree in words;
+- `--base-branch <name>` (optional, only with `--worktree`): start from this local branch instead, e.g. the
+  `design/…` branch `/run-design --worktree` made;
 - `--unattended` (optional): no one is there to answer questions (scheduled or headless runs);
 - `--no-pr` (optional): don't open a pull request at the end. By default the run pushes its branch and
   opens a PR into the repo's default branch (`main`). Pass `--no-pr` also when the user says so in
@@ -37,11 +42,15 @@ Run from the orchestrator root (the folder that holds this `.claude/`), with the
 set to 600000 ms for every `orch.py` call:
 
 ```bash
-python3 .claude/scripts/orch.py start --repo "{REPO}" --task "{TASK}" [--size small|full] [--unattended]
+python3 .claude/scripts/orch.py start --repo "{REPO}" --task "{TASK}" [--size small|full] [--unattended] [--worktree [--base-branch {NAME}]]
 ```
 
 It checks that REPO is clean, claims the branch `orchestrator/{RUN_ID}`, creates the run folder and
-digest, and prints the first instruction. If it prints an `ask` about the starting branch, ask the
+digest, and prints the first instruction. With
+`--worktree` it creates the branch in `{parent of REPO}/orchestrator-worktrees/{RUN_ID}/{repo name}` and
+installs dependencies there; from then on REPO in its instructions is that folder. Never touch the
+user's own checkout during such a run. The worktree is removed when the run is done (the branch
+stays), kept when it stops or pauses, and `/resume-dev` puts it back if it is gone. If it prints an `ask` about the starting branch, ask the
 user and re-run `start` with `--base continue` or `--base switch`, as its `then` says. If it prints
 an `ask` about the database (Verify needs Docker and it isn't running), ask the user, then re-run
 `start` with the same arguments: unchanged once they say Docker is running (it checks again), or

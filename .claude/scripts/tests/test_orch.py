@@ -1730,3 +1730,121 @@ def test_keep_awake_holds_while_working_and_releases_when_waiting(env, monkeypat
     assert calls[-1] == "hold"
     env.drive(inst)
     assert calls[-1] == "release"
+
+
+# ── --worktree ────────────────────────────────────────────────────────────────
+
+def _git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd)] + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True).stdout.strip()
+
+
+def _branch_with(env, branch, path, text="x\n"):
+    sh("git", "checkout", "-q", "-b", branch, cwd=env.repo)
+    p = env.repo / path
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    sh("git", "add", "-A", cwd=env.repo)
+    sh("git", "commit", "-q", "-m", "on " + branch, cwd=env.repo)
+
+
+def test_worktree_run_never_touches_the_users_checkout(env):
+    _branch_with(env, "my-work", "mine.txt")
+    (env.repo / "package.json").write_text('{"dirty": true}\n')
+    inst = env.start("--worktree")
+    wt = env.root.parent / "orchestrator-worktrees" / env.id / "repo"
+    assert inst["stage"] == "product" and "REPO: {}".format(wt) in inst["prompt"]
+    assert any("uncommitted changes are not part" in s for s in inst["say"])
+    assert env.fake.called("worktree.py", "deps") == [("worktree.py", "deps", str(wt), "main")]
+    assert not (wt / "mine.txt").exists()                       # from main, not from the user's branch
+    inst = env.drive(inst)
+    assert inst["status"] == "done", inst
+    assert _git(env.repo, "rev-parse", "--abbrev-ref", "HEAD") == "my-work"
+    assert (env.repo / "package.json").read_text() == '{"dirty": true}\n'
+    assert "test: add a thing" in _git(env.repo, "log", "--format=%s", "orchestrator/" + env.id)
+    assert not wt.exists() and not (env.root.parent / "orchestrator-worktrees").exists()
+    assert "git checkout orchestrator/" + env.id in inst["message"] and "{WORKTREE}" not in inst["message"]
+    assert str(wt) in env.gotchas[0]["message"]
+
+
+def test_two_worktree_runs_at_once(env, monkeypatch):
+    first = env.start("--worktree")
+    one = env.id
+
+    class Later(orch.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return super().now(tz).replace(year=2030)
+    monkeypatch.setattr(orch, "datetime", Later)
+    second = env.start("--worktree")
+    assert env.id != one and env.drive(second)["status"] == "done"
+    env.id = one
+    assert env.drive(first)["status"] == "done"
+
+
+def test_worktree_is_kept_on_a_stop_and_put_back_on_resume(env):
+    env.fake.sandbox.code, env.fake.sandbox.verdict = 3, "ERROR"
+    assert env.drive(env.start("--worktree"))["status"] == "failed"
+    wt = env.state()["repo"]
+    assert os.path.isdir(wt)
+    sh("git", "worktree", "remove", "--force", wt, cwd=env.repo)
+    env.fake.sandbox.code, env.fake.sandbox.verdict = 0, "PASS"
+    assert env.drive(env.cmd("resume", env.id, "--from", "sandbox"))["status"] == "done"
+    assert "[worktree] put back at" in env.report()
+
+
+def test_resume_says_so_when_the_branch_is_checked_out_elsewhere(env):
+    env.fake.sandbox.code, env.fake.sandbox.verdict = 3, "ERROR"
+    env.drive(env.start("--worktree"))
+    sh("git", "worktree", "remove", "--force", env.state()["repo"], cwd=env.repo)
+    sh("git", "checkout", "-q", "orchestrator/" + env.id, cwd=env.repo)
+    inst = env.cmd("resume", env.id, "--from", "sandbox")
+    assert inst["action"] == "stop" and "switch that folder to another branch" in inst["message"]
+
+
+def test_worktree_with_uncommitted_work_is_kept(env):
+    inst = env.drive(env.start("--worktree"), until=lambda i: i["action"] == "do")
+    wt = env.state()["repo"]
+    open(os.path.join(wt, "left.txt"), "w").write("x")
+    inst = env.next()
+    assert inst["status"] == "done" and "The worktree is kept at" in inst["message"]
+    assert os.path.isfile(os.path.join(wt, "left.txt"))
+
+
+def test_base_branch_and_missing_brief(env, tmp_path, monkeypatch):
+    _branch_with(env, "design/x", "docs/design/b.md")
+    sh("git", "checkout", "-q", "main", cwd=env.repo)
+    task = "Implement docs/design/b.md"
+    inst = env.cmd("start", "--repo", env.repo, "--task", task, "--worktree")
+    assert inst["action"] == "stop" and "--base-branch design/x" in inst["message"]
+    assert not (tmp_path / "orchestrator-worktrees").exists()
+    inst = env.cmd("start", "--repo", env.repo, "--task", task, "--worktree", "--base-branch", "design/x")
+    env.id = inst["run_id"]
+    assert env.state()["original_branch"] == "design/x"
+    assert os.path.isfile(os.path.join(env.state()["repo"], "docs/design/b.md"))
+    _origin(env, tmp_path)
+    fake = FakeGh()
+    monkeypatch.setattr(orch, "gh", fake)
+    done = env.drive(inst)
+    assert done["status"] == "done"
+    assert "draft" not in env.report().split("[pr]")[-1]        # the design branch belongs in this PR
+
+
+@pytest.mark.parametrize("extra,why", [(("--base-branch", "main"), "only works with --worktree"),
+                                       (("--worktree", "--base-branch", "nope"), "no local branch `nope`")])
+def test_base_branch_refusals(env, extra, why):
+    inst = env.cmd("start", "--repo", env.repo, "--task", "t", *extra)
+    assert inst["action"] == "stop" and why in inst["message"]
+
+
+def test_a_failed_install_is_a_warning(env):
+    env.fake.on("worktree.py", (1, "`npm ci` failed"))
+    inst = env.start("--worktree")
+    assert any("npm ci" in s for s in inst["say"]) and env.drive(inst)["status"] == "done"
+
+
+def test_public_text_hides_both_folders(env):
+    env.start("--worktree")
+    r = orch.Run(env.id).load()
+    text = orch.public_text(r, "in {} and {}".format(r.repo, r.main_repo))
+    assert text == "in repo and repo"
