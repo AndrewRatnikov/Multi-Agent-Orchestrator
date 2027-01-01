@@ -308,6 +308,8 @@ python3 .claude/scripts/check-contract.py "{RUN_ID}" "{REPO}" validate
 - [ ] Nothing contradicts the target repo's rules or CLAUDE.md scope discipline
 - [ ] Nothing contradicts an accepted ADR in `{REPO}/docs/adr/`, unless `## Decisions` records it with `Supersedes`
 - [ ] `## Decisions` has an entry for every user answer that changed the design, or the line `None: …`; `python3 .claude/scripts/check-adr.py "{RUN_ID}" plan` is clean
+- [ ] Every "must not exist" search in the ```verify block skips test files (`--exclude='*.test.*' --exclude='*.spec.*'`): a test that proves a text is gone names it. `validate` rejects one that doesn't, unless the line above says `# includes tests: {why}`. Such a search can also hit a code comment, so search for how the thing is used (`from './old'`, `t('old.key')`), not just its name
+- [ ] Every "must exist" search for wording either ignores case (`grep -qi`) or quotes a full sentence that the plan gives the Coder word for word
 - [ ] `## Verification` lists the task's own checks (automated ones in the ```verify block, everything touching real data or production under Manual). If the task comes from a backlog doc with verification steps, every one of them appears in one of the two lists
 
 ## Step 5: Finish

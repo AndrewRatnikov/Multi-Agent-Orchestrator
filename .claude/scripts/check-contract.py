@@ -63,11 +63,17 @@ check rejects a test that imports it.
 
 `commits` (checked by validate): every coder-owned file in exactly one commit, no test files
 (Stage 3 commits the tests first), messages "type(scope): summary" up to 72 characters.
+
+Verify searches (checked by validate): a "must not exist" search in plan.md's ```verify block must not read
+test files. A test that proves a text is gone names that text, so the search would fail on correct code. A
+search that means to include tests says so on the line above: `# includes tests: {why}`.
 """
 
+import fnmatch
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 
@@ -592,6 +598,156 @@ def check_validate(c, repo, plan_path, run_dir=None):
     if run_dir:
         v += check_render(c, repo, run_dir, plan_path)
     v += check_commits(c, c.data)
+    v += check_verify_searches(c, repo, plan_path)
+    return v
+
+
+# ── searches in the plan's verify block ──────────────────────────────────────
+
+TEST_NAME = re.compile(r"[.-](?:test|spec|e2e)\.[cm]?[jt]sx?$|(?:^|/)test_[^/]+\.py$|_test\.py$")
+INCLUDES_TESTS = re.compile(r"^#\s*includes tests:\s*\S", re.I)
+ARG_FLAGS = set("efABCmdD")           # grep short options that take a value
+
+
+def verify_lines(plan_path):
+    """(command, the comment line right above it) for each command in the plan's ```verify blocks."""
+    if not os.path.exists(plan_path):
+        return []
+    text = open(plan_path, encoding="utf-8").read()
+    out = []
+    for block in re.findall(r"^```verify[^\n]*\n(.*?)^```", text, re.S | re.M):
+        above = ""
+        for line in (l.strip() for l in block.splitlines()):
+            if line and not line.startswith("#"):
+                out.append((line, above))
+            above = line if line.startswith("#") else ""
+    return out
+
+
+def forbidden_searches(cmd):
+    """The pipelines of a command that must find nothing (`! grep …`, `test -z "$(grep …)"`), each a list of
+    stages, each a list of words. Anything that can't be read for sure is left out."""
+    inner = re.match(r"""^test -z "\$\((.*)\)"$""", cmd)
+    try:
+        lex = shlex.shlex(inner.group(1) if inner else cmd, posix=True, punctuation_chars="|&;()")
+        lex.whitespace_split, lex.commenters = True, ""
+        words = list(lex)
+    except ValueError:
+        return []
+    lists, cur = [], [[]]
+    for w in words:
+        if w in ("&&", "||", ";", "&"):
+            lists.append(cur); cur = [[]]
+        elif w == "|":
+            cur.append([])
+        elif w not in ("(", ")"):
+            cur[-1].append(w)
+    lists.append(cur)
+    out = []
+    for p in lists:
+        if inner:
+            out.append(p)
+        elif p[0][:1] == ["!"]:
+            out.append([p[0][1:]] + p[1:])
+    return out
+
+
+def search_scope(words):
+    """(tool, recursive, includes, excludes, excluded dirs, paths) of a grep or git grep call, else None."""
+    tool = os.path.basename(words[0]) if words else ""
+    args = words[1:]
+    if tool == "git" and args[:1] == ["grep"]:
+        tool, args = "git grep", args[1:]
+    elif tool not in ("grep", "egrep", "fgrep"):
+        return None
+    recursive, has_pattern = tool == "git grep", False
+    inc, exc, exc_dirs, rest, i = [], [], [], [], 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            rest += args[i:]
+            break
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name in ("--include", "--exclude", "--exclude-dir", "--regexp", "--file") and not eq:
+                val = args[i] if i < len(args) else ""
+                i += 1
+            {"--include": inc, "--exclude": exc, "--exclude-dir": exc_dirs}.get(name, []).append(val)
+            recursive = recursive or name in ("--recursive", "--dereference-recursive")
+            has_pattern = has_pattern or name in ("--regexp", "--file")
+        elif a.startswith("-") and len(a) > 1:
+            for j, ch in enumerate(a[1:], 1):
+                recursive = recursive or ch in "rR"
+                if ch in ARG_FLAGS:
+                    has_pattern = has_pattern or ch in "ef"
+                    if j == len(a) - 1:
+                        i += 1                 # its value is the next word
+                    break
+        else:
+            rest.append(a)
+    paths = rest if has_pattern else rest[1:]
+    if tool == "git grep":
+        exc += [p.split("!", 1)[1].lstrip(")") for p in paths if p.startswith((":!", ":(exclude)"))
+                and "!" in p] + [p[len(":(exclude)"):] for p in paths if p.startswith(":(exclude)")]
+        paths = [p for p in paths if not p.startswith(":")]
+    return tool, recursive, inc, exc, exc_dirs, paths
+
+
+def _reads(f, scope):
+    """True when the search reads file `f`."""
+    tool, recursive, inc, exc, exc_dirs, paths = scope
+    name, hit = os.path.basename(f), False
+    for p in paths or (["."] if recursive else []):
+        q = os.path.normpath(p)
+        if f == q:
+            return not any(fnmatch.fnmatch(name, e) for e in exc)     # named outright: on purpose, unless excluded
+        if "*" in q:
+            hit = hit or (f.count("/") == q.count("/") and fnmatch.fnmatch(f, re.sub(r"\[", "[[]", q)))
+        elif recursive:
+            hit = hit or q == "." or f.startswith(q + "/")
+    if not hit:
+        return False
+    if tool == "git grep":
+        return not any(fnmatch.fnmatch(f, e) or f.startswith(e.rstrip("/") + "/") for e in exc)
+    if recursive and any(fnmatch.fnmatch(d, e) for d in f.split("/")[:-1] for e in exc_dirs):
+        return False
+    return (not inc or any(fnmatch.fnmatch(name, e) for e in inc)) and not any(fnmatch.fnmatch(name, e) for e in exc)
+
+
+def _exclude_patterns(files):
+    """Glob patterns that leave these test files out."""
+    out = set()
+    for f in files:
+        m = re.search(r"([.-])(test|spec|e2e|e2e-spec)\.[cm]?[jt]sx?$", f)
+        out.add("*{}{}.*".format(m.group(1), m.group(2)) if m else os.path.basename(f))
+    return sorted(out)
+
+
+def check_verify_searches(c, repo, plan_path):
+    tests = None
+    v = []
+    for cmd, above in verify_lines(plan_path):
+        if INCLUDES_TESTS.match(above):
+            continue
+        for stages in forbidden_searches(cmd):
+            scope = search_scope(stages[0])
+            if not scope or any(re.search(r"test|spec", " ".join(s)) and s[:1] and "grep" in s[0]
+                                and any(re.match(r"-\w*v", w) for w in s[1:]) for s in stages[1:]):
+                continue                       # not a search, or a later `grep -v` drops the tests
+            if tests is None:
+                known = set(tracked_files(repo.path)) | {f["path"] for f in c.files if f.get("owner") == "tester"}
+                tests = sorted(f for f in known - set(c.deleted) if TEST_NAME.search(f))
+            named = {os.path.normpath(p) for p in scope[5]}
+            hits = [f for f in tests if f not in named and _reads(f, scope)]
+            if hits:
+                pats = _exclude_patterns(hits)
+                fix = " ".join(("':!{}'" if scope[0] == "git grep" else "--exclude='{}'").format(p) for p in pats)
+                v.append("VERIFY_SEARCH_READS_TESTS: `{}` must find nothing, but it also reads {} test file(s), e.g. {}. "
+                         "A test that checks the text is gone names it, so this fails on correct code. Add {}, or, if "
+                         "tests are meant, put `# includes tests: {{why}}` on the line above".format(
+                             cmd, len(hits), hits[0], fix))
+                break
     return v
 
 
