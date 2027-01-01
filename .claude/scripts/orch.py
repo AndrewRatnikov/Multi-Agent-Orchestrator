@@ -159,7 +159,8 @@ def triage_choice(stage, text):
 
 # ── reviewer output contract: cite or drop, BLOCKED ───────────────────────────
 
-QUOTE_RE = re.compile(r'"([^"\n]+)"|“([^”\n]+)”')
+# A quote may hold escaped quotes (\"1878-CC Morgan Dollar\") when the reviewer quotes PRD text that has quotes.
+QUOTE_RE = re.compile(r'"((?:[^"\\\n]|\\.)+)"|“([^”\n]+)”')
 PATHLIKE_RE = re.compile(r"[\w@.\-/\[\]]+\.[A-Za-z]{1,5}\b")
 CRITERION_RE = re.compile(r"\b(?:criteri(?:on|a)|AC)[\s#-]*(\d+)", re.I)
 PNG_RE = re.compile(r"[\w@.\-/]+\.png\b")
@@ -174,7 +175,7 @@ def quotes_source(finding, source):
     """True when the finding quotes 3+ consecutive words that appear verbatim in `source`."""
     src = _plain(source)
     for m in QUOTE_RE.finditer(finding):
-        q = _plain(m.group(1) or m.group(2)).strip(" .,;:")
+        q = _plain((m.group(1) or m.group(2)).replace('\\"', '"')).strip(" .,;:")
         if len(q.split()) >= 3 and q in src:
             return True
     return False
@@ -224,6 +225,11 @@ def drop_uncited(r, stage, items, cited):
     if bad:
         r.report("[{}] dropped {} finding(s) that cite nothing the orchestrator could check:\n{}".format(
             stage, len(bad), "\n".join("- " + b for b in bad)))
+        if good:
+            # Only the partial drop is silent otherwise: dropping every finding already asks the reviewer again.
+            r.say("The {} dropped {} of {} finding(s) because their citation couldn't be checked; they are not "
+                  "passed on. Read them in runs/{}/report.md:\n{}".format(
+                      stage, len(bad), len(items), r.id, "\n".join("- " + b for b in bad)))
     return good, bad
 
 
@@ -454,7 +460,8 @@ def parse_result(text):
     if not starts:
         return None
     i = starts[-1] + 1
-    if i < len(lines) and lines[i].strip().startswith("```"):
+    wrapped = i < len(lines) and lines[i].strip().startswith("```")
+    if wrapped:
         i += 1
     res, key, block_end = {}, None, len(lines)
     raw = ["## RESULT"]
@@ -462,6 +469,21 @@ def parse_result(text):
         line = lines[i]
         s = line.strip()
         indented = line[:1] in (" ", "\t")
+        close = _fence_end(lines, i, wrapped) if key is not None else None
+        if close is not None:
+            # A fenced code block inside a field (e.g. a Coder `recommendation:` with the exact fix):
+            # keep it, newlines and all, in that field instead of ending the block at its fence.
+            body = "\n".join(l.rstrip() for l in lines[i:close + 1])
+            if isinstance(res.get(key), list):
+                if res[key]:
+                    res[key][-1] += "\n" + body
+                else:
+                    res[key].append(body)
+            else:
+                res[key] = (res[key] + "\n" + body).strip() if res.get(key) else body
+            raw.extend(lines[i:close + 1])
+            i = close + 1
+            continue
         if s.startswith("```") or s.startswith("## "):
             block_end = i + (1 if s.startswith("```") else 0)
             break
@@ -508,6 +530,24 @@ def split_status(value, allowed):
     if any(re.search(r"\b{}\b".format(w), note) for w in allowed):
         return value, ""
     return m.group(1), note
+
+
+def _fence_end(lines, i, wrapped):
+    """Index of the fence that closes a code block opening at line i, or None when line i doesn't open one.
+    A bare ``` is usually the closer of a fence around the whole block (```\\n## RESULT ... ```), so it
+    opens a nested block only outside such a wrapper and right after a line that introduces it ("...:");
+    a fence with a language tag (```ts) always opens one."""
+    s = lines[i].strip()
+    if not s.startswith("```") or s.startswith("````"):
+        return None
+    if s == "```":
+        prev = next((l.strip() for l in reversed(lines[:i]) if l.strip()), "")
+        if wrapped or not prev.endswith(":"):
+            return None
+    for j in range(i + 1, len(lines)):
+        if lines[j].strip() == "```":
+            return j
+    return None
 
 
 def _key_follows(lines, i):

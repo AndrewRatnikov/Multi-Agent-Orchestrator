@@ -670,6 +670,17 @@ def _base_source(repo, base_ref, rel):
     return None
 
 
+def _ignored(repo, bases):
+    """True when git ignores the path an import points at (generated output such as a Prisma client, which a
+    fresh worktree doesn't have until its generate step runs)."""
+    for b in bases:
+        r = subprocess.run(["git", "-C", repo.path, "check-ignore", "-q", "--no-index", b],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if r.returncode == 0:
+            return True
+    return False
+
+
 def check_tests(c, repo, tests_dir, run_dir=None):
     v = []
     allowed = c.allowed_testids()
@@ -692,7 +703,10 @@ def check_tests(c, repo, tests_dir, run_dir=None):
                 v.append("TESTID_NOT_IN_CONTRACT: {} uses data-testid \"{}\", which contract.json doesn't declare "
                          "(new, existing, template instance, test_only or removed)".format(rel, tid))
 
-        # 2 + 3. imports
+        # 2 + 3. imports. One the file already had before the run is not this run's to resolve: it may point at
+        # generated output (apps/api/src/generated/prisma) that is gitignored and absent from a fresh worktree.
+        base_imports = ({next(g for g in bm.groups() if g) for bm in IMPORT_RE.finditer(strip_comments(base_src))}
+                        if base_src is not None else set())
         for m in IMPORT_RE.finditer(src):
             spec = next(g for g in m.groups() if g)
             if spec.startswith(("http:", "https:", "data:", "virtual:")):
@@ -730,6 +744,8 @@ def check_tests(c, repo, tests_dir, run_dir=None):
                         ok = True; break
                 if ok:
                     break
+            if not ok and (spec in base_imports or _ignored(repo, bases)):
+                ok = True
             if not ok:
                 v.append("IMPORT_NOT_RESOLVED: {} imports '{}', which resolves to neither an existing repo file "
                          "nor a file in contract.json (tried {})".format(rel, spec, ", ".join(bases)))

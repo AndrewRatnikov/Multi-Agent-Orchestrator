@@ -1848,3 +1848,60 @@ def test_public_text_hides_both_folders(env):
     r = orch.Run(env.id).load()
     text = orch.public_text(r, "in {} and {}".format(r.repo, r.main_repo))
     assert text == "in repo and repo"
+
+
+# ── RESULT fields with fenced code; reviewer quotes with escaped quotes (run_20270101_144731/162136) ──
+
+def test_parse_result_keeps_a_fenced_block_inside_a_field():
+    text = ("## RESULT\nstatus: CONTRACT_MISMATCH\nfix_in: tests\ndetail:\n- the mock misses a hook\n"
+            "recommendation: Add the missing hook, so this is enough:\n```ts\nvi.mock('x', () => ({\n"
+            "  a: vi.fn(),\n}));\n```\n")
+    res = orch.parse_result(text)
+    assert res["status"] == "CONTRACT_MISMATCH" and res["fix_in"] == "tests"
+    assert res["recommendation"].endswith("```ts\nvi.mock('x', () => ({\n  a: vi.fn(),\n}));\n```")
+    assert "so this is enough:" in res["recommendation"]
+
+
+def test_parse_result_bare_fence_after_a_colon_is_kept_too():
+    res = orch.parse_result("## RESULT\nstatus: DONE\nnotes: run this:\n```\npnpm test\n```\nsummary: ok\n")
+    assert res["notes"] == "run this:\n```\npnpm test\n```" and res["summary"] == "ok"
+
+
+def test_parse_result_fenced_wrapper_still_closes_the_block():
+    res = orch.parse_result("## RESULT\n```\nstatus: DONE\nsummary: done\n```\n\nafter\n```\ncode\n```\n")
+    assert res["summary"] == "done" and res["_tail"] == "after\n```\ncode\n```"
+
+
+def test_parse_result_fence_after_the_block_is_not_swallowed():
+    res = orch.parse_result("```\n## RESULT\nstatus: DONE\nsummary: done\n```\n\nNotes\n```\nx\n```\n")
+    assert res["summary"] == "done" and "Notes" in res["_tail"]
+
+
+def test_quotes_source_accepts_escaped_quotes():
+    prd = 'Rows read `<year>[-<mint>] [<variety>] <name>`, e.g. "1878-CC Morgan Dollar", in full.'
+    finding = ('[under-specified-criterion] "`<year>[-<mint>] [<variety>] <name>`, e.g. \\"1878-CC Morgan '
+               'Dollar\\"" — A: ... settle: ...')
+    assert orch.quotes_source(finding, prd)
+    assert not orch.quotes_source('[x] "nothing like \\"this\\" in it" — A', prd)
+
+
+def test_partial_drop_of_findings_is_said(tmp_path):
+    class R:
+        id = "run_x"
+
+        def __init__(self):
+            self.said, self.reported = [], []
+
+        def report(self, m):
+            self.reported.append(m)
+
+        def say(self, m):
+            self.said.append(m)
+
+    r = R()
+    good, bad = orch.drop_uncited(r, "prd-review", ["ok one", "bad one"], lambda f: f.startswith("ok"))
+    assert good == ["ok one"] and bad == ["bad one"]
+    assert r.said and "dropped 1 of 2" in r.said[0] and "bad one" in r.said[0]
+    r2 = R()
+    orch.drop_uncited(r2, "prd-review", ["bad"], lambda f: False)
+    assert r2.said == []  # dropping every finding triggers the citation retry instead
