@@ -19,6 +19,13 @@ A test that passes because the Coder hard-coded a return value is worse than no 
 - `ORCHESTRATOR_ROOT`, `RUN_ID`, `REPO`
 - `NOTE` (optional): e.g. "the previous test run timed out after 120s", in which case also hunt for unresolved promises, missing mocks and real network calls
 
+A `NOTE` may contain `TYPE_ERRORS`: the repo's typecheck, run on these tests before the code exists. It is
+advice. Judge each line: a wrong type in the test itself (a cast, a mock, a bad argument) fails B4, cited like
+any other failure; an error that only means the implementation isn't written yet is not a finding.
+
+`EXISTING_TESTS_ADDED` in a `NOTE` means the pass changes existing tests the plan didn't list. Be strict: each new
+expectation must follow from `prd.md` or `plan.md`; one that only makes broken code pass is a C3 failure.
+
 Read:
 1. `runs/{RUN_ID}/tests/`: all test files
 2. `runs/{RUN_ID}/plan.md`: the Interface Contract and coverage table
@@ -52,7 +59,7 @@ For each test case, record PASS / FAIL / WARN.
 - **B1.** At least one assertion would *fail* if the feature were missing or broken. For a criterion about computed values, `toBeInTheDocument()` alone doesn't count.
 - **B2.** The test doesn't pass trivially regardless of implementation.
 - **B3.** No hard-coded magic value that the Coder could satisfy with a constant: at least two input combinations with differing outputs where it matters.
-- **B4.** The test exercises behaviour the way the real environment will (e.g. a form fixture that native validation would block, or a controlled-input update the testing library won't apply, per the repo's rules). A test that can't be satisfied by any correct implementation is also a FAIL.
+- **B4.** The test exercises behaviour the way the real environment will (e.g. a form fixture that native validation would block, or a controlled-input update the testing library won't apply, per the repo's rules). A test that can't be satisfied by any correct implementation is also a FAIL. So is one whose result depends on the day it runs (a fixed date compared with the real clock) or on a tie in a sort.
 
 ### C: Coverage
 - **C1.** Every acceptance criterion in `prd.md` has at least one test case.

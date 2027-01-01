@@ -33,7 +33,10 @@ without "/" matches a file name anywhere; `**/` at the start also matches at the
 `size_override: small|full` in state.md (from `--size` on /run-dev) wins
 over the rules; the reasons are still printed so the report shows what was overridden.
 
-Output: `size: small|standard`, then one `- reason` per line.
+A run whose ONLY reason to be standard is its file count, with at most twice `max_files`, is small too, but
+keeps the LLM Test-Reviewer (`review: keep`): the limit still decides when that review may be skipped.
+
+Output: `size: small|standard`, `review: keep` if so, then one `- reason` per line.
 Exit: 0 small, 1 standard, 3 usage/setup error.
 """
 
@@ -116,7 +119,8 @@ def main(argv):
 
     reasons = []
     coder_files = [f["path"] for f in contract.get("files", []) if f.get("owner") == "coder"]
-    if len(coder_files) > max_files:
+    over = len(coder_files) > max_files
+    if over:
         reasons.append(f"{len(coder_files)} code files (small allows {max_files})")
     added = (contract.get("packages") or {}).get("added") or []
     if added:
@@ -137,15 +141,19 @@ def main(argv):
                 if adr and adr.group(1).strip().lower().startswith("yes"):
                     reasons.append(f"plan.md decision {e.split(':')[0].strip()} is marked for an ADR")
 
-    size = "standard" if reasons else "small"
+    keep_review = over and len(reasons) == 1 and len(coder_files) <= 2 * max_files
+    size = "standard" if reasons and not keep_review else "small"
     override = state_field(state, "size_override").lower()
     if override in ("small", "full", "standard"):
         forced = "small" if override == "small" else "standard"
         if forced != size:
             reasons.insert(0, f"overridden by --size {override} (rules said {size})")
         size = forced
+        keep_review = False      # --size small skips the review, as asked
 
     print(f"size: {size}")
+    if keep_review:
+        print("review: keep")
     print(f"- {len(coder_files)} code file(s); {cfg_note}")
     for r in reasons:
         print(f"- {r}")

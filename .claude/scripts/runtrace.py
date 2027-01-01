@@ -279,8 +279,9 @@ def _cell(value, partial, fmt):
     return s + "+" if partial and value is not None else s
 
 
-def table(events):
-    """The run report: a compact Markdown table, one row per stage plus the main session and a total."""
+def table(events, status=None):
+    """The run report: a compact Markdown table, one row per stage plus the main session and a total.
+    `status` overrides the last `run_end`: the PR is written just before a run's own end is traced."""
     rows = stage_rows(events)
     if not rows:
         return ""
@@ -304,13 +305,13 @@ def table(events):
         _cell(t["duration_s"], t.get("duration_s_partial"), _dur),
         tok(t["input_tokens"], t["output_tokens"], t.get("input_tokens_partial") or t.get("output_tokens_partial")),
         _cell(t["cost_usd"], t.get("cost_usd_partial"), usd), t["retries"],
-        next((e.get("status") for e in reversed(events) if e.get("type") == "run_end"), "in progress")))
+        status or next((e.get("status") for e in reversed(events) if e.get("type") == "run_end"), "in progress")))
     note = "n/a = not measured; `+` = only the measured part. The reason is on each line of trace.jsonl."
     return "\n".join(L) + "\n\n" + note + "\n"
 
 
 @_safe
-def pr_section(path):
+def pr_section(path, status=None):
     """Markdown lines for the pull request body ([] when there is no trace)."""
-    t = table(load(path))
+    t = table(load(path), status)
     return ["## Run report", "", t.rstrip("\n"), ""] if t else []

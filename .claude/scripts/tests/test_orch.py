@@ -188,6 +188,7 @@ def env(tmp_path, monkeypatch, capsys):
     (root / "runs").mkdir(parents=True)
     (root / "memory.md").write_text("# Memory\n\n## Run history\n- old | x\n")
     monkeypatch.setattr(orch, "ROOT", str(root))
+    monkeypatch.setenv("ORCH_KEEP_AWAKE", "0")        # no real caffeinate from the tests
     for k, v in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@example.invalid"),
                  ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@example.invalid")):
         monkeypatch.setenv(k, v)
@@ -1586,3 +1587,432 @@ def test_report_command_errors(env, capsys):
     capsys.readouterr()
     assert orch.main(["report", env.id]) == 2          # no stage has finished yet
     assert "no finished stages" in capsys.readouterr().err
+
+
+# ── Tester BLOCKED, status remarks, sandbox triage, reviewed small runs, type notes ───────────
+
+def _tester_says(env, status_line, extra=""):
+    def run(inst):
+        return env.agents.tester(inst).replace("status: DONE", status_line) + extra
+    return run
+
+
+def test_tester_blocked_pauses_with_its_reason(env):
+    env.responders["tester"] = lambda inst: ("## RESULT\nstatus: BLOCKED\ntest_files: 0\nfiles:\n- none\ngaps:\n- none\n"
+                                             "blocked_reason: the fix belongs in melt.spec.ts, which the plan doesn't list\n")
+    inst = env.drive(env.start())
+    assert inst["action"] == "stop" and inst["status"] == "paused", inst
+    assert "the fix belongs in melt.spec.ts" in inst["message"] and "results/tester-1.md" in inst["message"]
+    assert env.state()["pause_reason"] == "tester-blocked"
+    assert "[tester] BLOCKED — the fix belongs" in env.report() and "malformed" not in env.report()
+    env.responders["tester"] = env.agents.tester
+    assert env.drive(env.cmd("resume", env.id, "--from", "tester"))["status"] == "done"
+
+
+def test_done_with_a_remark_is_done_and_the_remark_is_reported(env):
+    env.responders["tester"] = _tester_says(env, "status: DONE (one plan-listed file not written, see gaps)")
+    assert env.drive(env.start())["status"] == "done"
+    assert "[tester] DONE came with a remark: one plan-listed file not written, see gaps" in env.report()
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("DONE", ("DONE", "")), ("DONE (x)", ("DONE", "x")), ("DONE — x", ("DONE", "x")), ("DONE.", ("DONE", "")),
+    ("DONE | BLOCKED", ("DONE | BLOCKED", "")), ("DONE (really BLOCKED)", ("DONE (really BLOCKED)", "")),
+    ("NOT DONE", ("NOT DONE", "")), ("ALMOST (x)", ("ALMOST (x)", "")), (None, (None, "")),
+])
+def test_split_status(value, expected):
+    assert orch.split_status(value, {"DONE", "BLOCKED"}) == expected
+
+
+def test_a_verdict_with_a_remark_is_still_malformed(env):
+    env.responders["test-reviewer"] = lambda i: "## RESULT\nverdict: PASS (mostly)\n"
+    assert env.drive(env.start())["status"] == "failed"
+    assert env.state()["pause_reason"] == "result-malformed"
+
+
+OLD = "FAIL src/old.spec.ts\n  ● old › depends on the date\n\nTests:       1 failed, 9 passed, 10 total\n"
+OWN = "FAIL tests/thing.test.js\n  ● thing v1\n\nTests:       1 failed, 9 passed, 10 total\n"
+
+
+def _runs(env, *results):
+    """Script run-tests.sh: each result is (code, log) and is used once, in order."""
+    seen, queue = [], list(results)
+
+    def run(args):
+        code, log = queue.pop(0)
+        base = args[4] if len(args) > 4 else None
+        seen.append(base)
+        d = env.root / "runs" / args[1]
+        (d / "logs").mkdir(exist_ok=True)
+        (d / "logs" / "{}.log".format(len(seen))).write_text(log)
+        title = "Baseline test run ({})".format(base) if base else "Test sandbox run"
+        with open(d / "report.md", "a") as f:
+            f.write("\n---\n## {} — now\n\n### Result: x\n\nFull output: `runs/{}/logs/{}.log`\n".format(
+                title, args[1], len(seen)))
+        return code, ""
+    env.fake.on("run-tests.sh", run)
+    return seen
+
+
+def _coders(env):
+    return len([i for i in env.spawned if i["stage"] == "coder"])
+
+
+def test_flaky_test_outside_the_run_costs_no_retry_and_is_listed(env):
+    seen = _runs(env, (1, OLD), (0, ""))
+    inst = env.drive(env.start())
+    assert inst["status"] == "done" and seen == [None, None]
+    assert _coders(env) == 1 and env.state()["retry_count"] == 0
+    assert "Flaky test (failed once" in inst["message"] and "old › depends on the date" in inst["message"]
+
+
+def test_failure_that_is_on_the_base_branch_goes_to_verify(env):
+    seen = _runs(env, (1, OLD), (1, OLD), (1, OLD))
+    assert env.drive(env.start())["status"] == "done"
+    assert seen == [None, None, "main"] and _coders(env) == 1
+    assert "[sandbox] PRE-EXISTING" in env.report() and env.fake.called("verify.py")
+
+
+def test_failure_the_run_caused_in_an_old_test_goes_to_the_coder(env):
+    seen = _runs(env, (1, OLD), (1, OLD), (0, ""), (0, ""))
+    assert env.drive(env.start())["status"] == "done"
+    assert seen == [None, None, "main", None] and _coders(env) == 2
+
+
+def test_failure_in_the_runs_own_tests_goes_straight_to_the_coder(env):
+    seen = _runs(env, (1, OWN), (0, ""))
+    assert env.drive(env.start())["status"] == "done"
+    assert seen == [None, None] and _coders(env) == 2 and "FLAKY" not in env.report()
+
+
+def test_base_branch_fixed_it_since_pauses_for_a_merge(env):
+    inst = env.drive(env.start(), until=spawn_of("coder"))
+    sh("git", "checkout", "-q", "main", cwd=env.repo)
+    (env.repo / "fix.txt").write_text("fixed\n")
+    sh("git", "add", "-A", cwd=env.repo)
+    sh("git", "commit", "-q", "-m", "fix the date", cwd=env.repo)
+    sh("git", "checkout", "-q", "orchestrator/" + env.id, cwd=env.repo)
+    seen = _runs(env, (1, OLD), (1, OLD), (0, ""), (1, OLD), (0, ""))
+    inst = env.drive(inst)
+    assert inst["status"] == "paused" and "Merge `main` into" in inst["message"], inst
+    assert env.state()["pause_reason"] == "base-has-fix" and seen[2] == "main" and len(seen[3]) == 40
+    assert env.drive(env.cmd("resume", env.id, "--from", "sandbox"))["status"] == "done"
+    assert _coders(env) == 1
+
+
+def test_small_run_over_the_file_limit_keeps_the_review(env):
+    env.fake.on("size-run.py", (0, "size: small\nreview: keep\n- 5 code file(s)\n- 5 code files (small allows 3)"))
+    assert env.drive(env.start())["status"] == "done"
+    assert [i["stage"] for i in env.spawned].count("test-reviewer") == 1
+    assert all(i["model"] == "sonnet" for i in env.spawned if i["stage"] in ("tester", "coder"))
+    assert env.state()["size"] == "small"
+
+
+def test_type_errors_reach_the_reviewer_as_advice(env):
+    env.fake.on("test-types.py", (1, "tests/thing.test.js:3: TS2322 wrong type"))
+    assert env.drive(env.start())["status"] == "done"
+    rev = [i for i in env.spawned if i["stage"] == "test-reviewer"]
+    assert "TYPE_ERRORS" in rev[0]["prompt"] and "TS2322 wrong type" in rev[0]["prompt"]
+    assert env.state()["retry_count"] == 0
+
+
+def test_type_check_is_not_run_when_nobody_reviews(env):
+    env.fake.on("size-run.py", (0, "size: small\n- 1 code file"))
+    env.drive(env.start())
+    assert not env.fake.called("test-types.py")
+
+
+def test_keep_awake_holds_while_working_and_releases_when_waiting(env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(orch.keep_awake, "hold", lambda d: calls.append("hold"))
+    monkeypatch.setattr(orch.keep_awake, "release", lambda d: calls.append("release"))
+    inst = env.start()
+    assert calls[-1] == "hold"
+    env.drive(inst)
+    assert calls[-1] == "release"
+
+
+# ── --worktree ────────────────────────────────────────────────────────────────
+
+def _git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd)] + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True).stdout.strip()
+
+
+def _branch_with(env, branch, path, text="x\n"):
+    sh("git", "checkout", "-q", "-b", branch, cwd=env.repo)
+    p = env.repo / path
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    sh("git", "add", "-A", cwd=env.repo)
+    sh("git", "commit", "-q", "-m", "on " + branch, cwd=env.repo)
+
+
+def test_worktree_run_never_touches_the_users_checkout(env):
+    _branch_with(env, "my-work", "mine.txt")
+    (env.repo / "package.json").write_text('{"dirty": true}\n')
+    inst = env.start("--worktree")
+    wt = env.root.parent / "orchestrator-worktrees" / env.id / "repo"
+    assert inst["stage"] == "product" and "REPO: {}".format(wt) in inst["prompt"]
+    assert any("uncommitted changes are not part" in s for s in inst["say"])
+    assert env.fake.called("worktree.py", "deps") == [("worktree.py", "deps", str(wt), "main")]
+    assert not (wt / "mine.txt").exists()                       # from main, not from the user's branch
+    inst = env.drive(inst)
+    assert inst["status"] == "done", inst
+    assert _git(env.repo, "rev-parse", "--abbrev-ref", "HEAD") == "my-work"
+    assert (env.repo / "package.json").read_text() == '{"dirty": true}\n'
+    assert "test: add a thing" in _git(env.repo, "log", "--format=%s", "orchestrator/" + env.id)
+    assert not wt.exists() and not (env.root.parent / "orchestrator-worktrees").exists()
+    assert "git checkout orchestrator/" + env.id in inst["message"] and "{WORKTREE}" not in inst["message"]
+    assert str(wt) in env.gotchas[0]["message"]
+
+
+def test_two_worktree_runs_at_once(env, monkeypatch):
+    first = env.start("--worktree")
+    one = env.id
+
+    class Later(orch.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return super().now(tz).replace(year=2030)
+    monkeypatch.setattr(orch, "datetime", Later)
+    second = env.start("--worktree")
+    assert env.id != one and env.drive(second)["status"] == "done"
+    env.id = one
+    assert env.drive(first)["status"] == "done"
+
+
+def test_worktree_is_kept_on_a_stop_and_put_back_on_resume(env):
+    env.fake.sandbox.code, env.fake.sandbox.verdict = 3, "ERROR"
+    assert env.drive(env.start("--worktree"))["status"] == "failed"
+    wt = env.state()["repo"]
+    assert os.path.isdir(wt)
+    sh("git", "worktree", "remove", "--force", wt, cwd=env.repo)
+    env.fake.sandbox.code, env.fake.sandbox.verdict = 0, "PASS"
+    assert env.drive(env.cmd("resume", env.id, "--from", "sandbox"))["status"] == "done"
+    assert "[worktree] put back at" in env.report()
+
+
+def test_resume_says_so_when_the_branch_is_checked_out_elsewhere(env):
+    env.fake.sandbox.code, env.fake.sandbox.verdict = 3, "ERROR"
+    env.drive(env.start("--worktree"))
+    sh("git", "worktree", "remove", "--force", env.state()["repo"], cwd=env.repo)
+    sh("git", "checkout", "-q", "orchestrator/" + env.id, cwd=env.repo)
+    inst = env.cmd("resume", env.id, "--from", "sandbox")
+    assert inst["action"] == "stop" and "switch that folder to another branch" in inst["message"]
+
+
+def test_worktree_with_uncommitted_work_is_kept(env):
+    inst = env.drive(env.start("--worktree"), until=lambda i: i["action"] == "do")
+    wt = env.state()["repo"]
+    open(os.path.join(wt, "left.txt"), "w").write("x")
+    inst = env.next()
+    assert inst["status"] == "done" and "The worktree is kept at" in inst["message"]
+    assert os.path.isfile(os.path.join(wt, "left.txt"))
+
+
+def test_base_branch_and_missing_brief(env, tmp_path, monkeypatch):
+    _branch_with(env, "design/x", "docs/design/b.md")
+    sh("git", "checkout", "-q", "main", cwd=env.repo)
+    task = "Implement docs/design/b.md"
+    inst = env.cmd("start", "--repo", env.repo, "--task", task, "--worktree")
+    assert inst["action"] == "stop" and "--base-branch design/x" in inst["message"]
+    assert not (tmp_path / "orchestrator-worktrees").exists()
+    inst = env.cmd("start", "--repo", env.repo, "--task", task, "--worktree", "--base-branch", "design/x")
+    env.id = inst["run_id"]
+    assert env.state()["original_branch"] == "design/x"
+    assert os.path.isfile(os.path.join(env.state()["repo"], "docs/design/b.md"))
+    _origin(env, tmp_path)
+    fake = FakeGh()
+    monkeypatch.setattr(orch, "gh", fake)
+    done = env.drive(inst)
+    assert done["status"] == "done"
+    assert "draft" not in env.report().split("[pr]")[-1]        # the design branch belongs in this PR
+
+
+@pytest.mark.parametrize("extra,why", [(("--base-branch", "main"), "only works with --worktree"),
+                                       (("--worktree", "--base-branch", "nope"), "no local branch `nope`")])
+def test_base_branch_refusals(env, extra, why):
+    inst = env.cmd("start", "--repo", env.repo, "--task", "t", *extra)
+    assert inst["action"] == "stop" and why in inst["message"]
+
+
+def test_a_failed_install_is_a_warning(env):
+    env.fake.on("worktree.py", (1, "`npm ci` failed"))
+    inst = env.start("--worktree")
+    assert any("npm ci" in s for s in inst["say"]) and env.drive(inst)["status"] == "done"
+
+
+def test_public_text_hides_both_folders(env):
+    env.start("--worktree")
+    r = orch.Run(env.id).load()
+    text = orch.public_text(r, "in {} and {}".format(r.repo, r.main_repo))
+    assert text == "in repo and repo"
+
+
+# ── RESULT fields with fenced code; reviewer quotes with escaped quotes (run_20270101_144731/162136) ──
+
+def test_parse_result_keeps_a_fenced_block_inside_a_field():
+    text = ("## RESULT\nstatus: CONTRACT_MISMATCH\nfix_in: tests\ndetail:\n- the mock misses a hook\n"
+            "recommendation: Add the missing hook, so this is enough:\n```ts\nvi.mock('x', () => ({\n"
+            "  a: vi.fn(),\n}));\n```\n")
+    res = orch.parse_result(text)
+    assert res["status"] == "CONTRACT_MISMATCH" and res["fix_in"] == "tests"
+    assert res["recommendation"].endswith("```ts\nvi.mock('x', () => ({\n  a: vi.fn(),\n}));\n```")
+    assert "so this is enough:" in res["recommendation"]
+
+
+def test_parse_result_bare_fence_after_a_colon_is_kept_too():
+    res = orch.parse_result("## RESULT\nstatus: DONE\nnotes: run this:\n```\npnpm test\n```\nsummary: ok\n")
+    assert res["notes"] == "run this:\n```\npnpm test\n```" and res["summary"] == "ok"
+
+
+def test_parse_result_fenced_wrapper_still_closes_the_block():
+    res = orch.parse_result("## RESULT\n```\nstatus: DONE\nsummary: done\n```\n\nafter\n```\ncode\n```\n")
+    assert res["summary"] == "done" and res["_tail"] == "after\n```\ncode\n```"
+
+
+def test_parse_result_fence_after_the_block_is_not_swallowed():
+    res = orch.parse_result("```\n## RESULT\nstatus: DONE\nsummary: done\n```\n\nNotes\n```\nx\n```\n")
+    assert res["summary"] == "done" and "Notes" in res["_tail"]
+
+
+def test_quotes_source_accepts_escaped_quotes():
+    prd = 'Rows read `<year>[-<mint>] [<variety>] <name>`, e.g. "1878-CC Morgan Dollar", in full.'
+    finding = ('[under-specified-criterion] "`<year>[-<mint>] [<variety>] <name>`, e.g. \\"1878-CC Morgan '
+               'Dollar\\"" — A: ... settle: ...')
+    assert orch.quotes_source(finding, prd)
+    assert not orch.quotes_source('[x] "nothing like \\"this\\" in it" — A', prd)
+
+
+def test_partial_drop_of_findings_is_said(tmp_path):
+    class R:
+        id = "run_x"
+
+        def __init__(self):
+            self.said, self.reported = [], []
+
+        def report(self, m):
+            self.reported.append(m)
+
+        def say(self, m):
+            self.said.append(m)
+
+    r = R()
+    good, bad = orch.drop_uncited(r, "prd-review", ["ok one", "bad one"], lambda f: f.startswith("ok"))
+    assert good == ["ok one"] and bad == ["bad one"]
+    assert r.said and "dropped 1 of 2" in r.said[0] and "bad one" in r.said[0]
+    r2 = R()
+    orch.drop_uncited(r2, "prd-review", ["bad"], lambda f: False)
+    assert r2.said == []  # dropping every finding triggers the citation retry instead
+
+
+# ── existing tests: copied for the Tester, or missed by the plan ──────────────
+
+def _blocked(extra):
+    return lambda inst: "## RESULT\nstatus: BLOCKED\nfiles:\n- none\ngaps:\n- none\n" + extra
+
+
+def test_seeding_runs_before_every_tester_pass(env):
+    env.fake.on("check-paths.py:tests", (1, "MISSING_FILE x"), (0, "OK"))
+    assert env.drive(env.start())["status"] == "done"
+    order = [c[0] for c in env.fake.calls if c[0] in ("seed-tests.py", "check-paths.py") and "code" not in c]
+    assert order == ["seed-tests.py", "check-paths.py", "seed-tests.py", "check-paths.py", "seed-tests.py"]
+
+
+def _seed(env, *checks):
+    """seed-tests.py: copying says nothing; `check` gives these results in order, then ok."""
+    queue = list(checks)
+    env.fake.on("seed-tests.py", lambda a: (queue.pop(0) if queue else (0, "")) if a[-1] == "check" else (0, ""))
+
+
+def test_an_untouched_copy_goes_back_to_the_tester(env):
+    _seed(env, (1, "UNCHANGED src/old.test.ts"))
+    assert env.drive(env.start())["status"] == "done"
+    t = [i for i in env.spawned if i["stage"] == "tester"]
+    assert len(t) == 2 and "- src/old.test.ts" in t[1]["prompt"] and "`{path}: {why}`" in t[1]["prompt"]
+
+
+def test_an_untouched_copy_with_a_reason_is_accepted(env):
+    _seed(env, (1, "UNCHANGED src/old.test.ts"))
+    env.responders["tester"] = lambda i: env.agents.tester(i) + "unchanged:\n- src/old.test.ts: already covers it\n"
+    assert env.drive(env.start())["status"] == "done"
+    assert len([i for i in env.spawned if i["stage"] == "tester"]) == 1
+    assert "left unchanged on purpose" in env.report()
+
+
+def test_tester_blocked_on_missed_tests_goes_on_by_itself(env):
+    env.fake.on("extend-contract.py", (0, "ADDED src/missed.test.ts"))
+    answers = [_blocked("undeclared_tests:\n- src/missed.test.ts\nblocked_reason: change 'short' on line 101\n"),
+               env.agents.tester]
+    env.responders["tester"] = lambda inst: answers.pop(0)(inst)
+    inst = env.drive(env.start())
+    assert inst["status"] == "done", inst
+    t = [i for i in env.spawned if i["stage"] == "tester"]
+    assert len(t) == 2 and "src/missed.test.ts" in t[1]["prompt"] and "change 'short' on line 101" in t[1]["prompt"]
+    rev = [i for i in env.spawned if i["stage"] == "test-reviewer"]
+    assert "EXISTING_TESTS_ADDED" in rev[0]["prompt"]
+    assert "Existing test the plan didn't list" in inst["message"] and "src/missed.test.ts" in inst["message"]
+
+
+def test_tester_blocked_forever_stops(env):
+    env.fake.on("extend-contract.py", (0, "ADDED a.test.ts"))
+    env.responders["tester"] = _blocked("undeclared_tests:\n- a.test.ts\nblocked_reason: x\n")
+    assert env.drive(env.start())["status"] == "paused"
+    assert len([i for i in env.spawned if i["stage"] == "tester"]) == 3
+
+
+def test_protected_tests_stop_for_a_person(env):
+    env.fake.on("extend-contract.py", (4, "PROTECTED src/melt.spec.ts: git diff --quiet ..."))
+    env.responders["tester"] = _blocked("undeclared_tests:\n- src/melt.spec.ts\n")
+    inst = env.drive(env.start())
+    assert inst["status"] == "paused" and "src/melt.spec.ts: git diff" in inst["message"]
+    assert env.state()["pause_reason"] == "tests-protected"
+
+
+def _slices(env, n=3):
+    def plan(args):
+        (env.root / "runs" / args[1] / "coder-slices.json").write_text(
+            json.dumps({"slices": [{"label": "s{}".format(i)} for i in range(n)]}))
+        return 0, "{} slices".format(n)
+    env.fake.on("coder-slices.py:plan", plan)
+
+
+def test_mismatch_adds_missed_tests_and_keeps_finished_slices(env):
+    _slices(env)
+    env.fake.on("extend-contract.py", (0, "ADDED src/missed.test.ts"))
+    wrong = ("## RESULT\nstatus: CONTRACT_MISMATCH\nfix_in: tests\ndetail: the fixture has no material\n"
+             "recommendation: add it\nundeclared_tests:\n- src/missed.test.ts\ndeviations:\n- uses a map: faster\n")
+    seen = []
+
+    def coder(inst):
+        seen.append(inst["prompt"])
+        return wrong if len(seen) == 2 else env.agents.coder(inst)
+    env.responders["coder"] = coder
+    assert env.drive(env.start())["status"] == "done"
+    assert [p.split("NOTE: SLICE ")[1][:3] for p in seen] == ["1/3", "2/3", "2/3", "3/3"]
+    assert "don't start over" in seen[2] and "don't start over" not in seen[3]
+    t = [i for i in env.spawned if i["stage"] == "tester"]
+    assert "src/missed.test.ts" in t[1]["prompt"] and "add it" in t[1]["prompt"]
+    assert "uses a map: faster" in (env.root / "runs" / env.id / "deviations.md").read_text()
+    sent = (env.root / "runs" / env.id / "undeclared-tests.txt").read_text()
+    assert sent == "src/missed.test.ts\n"            # the explicit list wins over files the prose mentions
+
+
+def test_finished_slices_are_dropped_when_the_plan_changes(env):
+    _slices(env)
+    answers = [env.agents.coder, lambda i: "## RESULT\nstatus: CONTRACT_MISMATCH\nfix_in: contract\ndetail: x\n"]
+    env.responders["coder"] = lambda i: answers.pop(0)(i)
+    assert env.drive(env.start())["status"] == "paused"
+    env.responders["coder"] = env.agents.coder
+    inst = env.drive(env.cmd("resume", env.id, "--from", "architect"), until=spawn_of("coder"))
+    assert "SLICE 1/3" in inst["prompt"]
+
+
+def test_final_message_and_pr_table_show_the_end_state(env, tmp_path, monkeypatch):
+    _origin(env, tmp_path)
+    monkeypatch.setattr(orch, "gh", FakeGh())
+    inst = env.drive(env.start("--worktree"))
+    assert "in {} —".format(env.repo) in inst["message"] and "orchestrator-worktrees" not in inst["message"]
+    total = next(l for l in (env.root / "runs" / env.id / "pr.md").read_text().splitlines() if "**Total**" in l)
+    assert total.endswith("| done |")

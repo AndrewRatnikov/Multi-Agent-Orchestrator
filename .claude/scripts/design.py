@@ -6,9 +6,11 @@ citations, and makes the one commit in the target repo. The command does the des
 the repo, the canvas, talking to the user) and calls this at each step.
 
 Usage:
-  design.py start --repo PATH --task TEXT
+  design.py start --repo PATH --task TEXT [--worktree [--base-branch NAME]]
       New design: runs/design_YYYYMMDD_HHMMSS/ with design.json, canvas/ (scratch root for the
-      canvas files) and artboards/. Prints {"id", "dir", "canvas_root", "artboards_dir"}.
+      canvas files) and artboards/. Prints {"id", "dir", "repo", "canvas_root", "artboards_dir"}.
+      --worktree: works in a worktree of its own on a new branch design/<time>, started from the default
+      branch (or NAME). "repo" is then the worktree. `commit` commits the brief there and removes it.
   design.py canvas <id> --slug SLUG --url URL --title TITLE
   design.py option <id> <A|B|C> --name NAME --artboards FILE [FILE ...]
       Records (or replaces) one option and its artboard files (*.dc.html, canvas paths without
@@ -22,7 +24,8 @@ Usage:
   design.py commit <id> --slug SLUG
       Copies runs/<id>/brief.md to <repo>/docs/design/<date>_<slug>.md and the chosen option's
       artboards (from runs/<id>/artboards/) to <repo>/docs/design/<date>_<slug>/, commits only
-      those paths on the repo's current branch, status -> done. Prints {"brief", "folder", "commit", "branch"}.
+      those paths on the repo's current branch, status -> done. Prints {"brief", "folder", "commit", "branch",
+      "run_dev"} (the arguments for /run-dev).
   design.py show <id>
 
 Exit: 0 ok, 1 refused (message on stderr), 3 usage error.
@@ -38,6 +41,7 @@ from datetime import datetime
 
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS)
+import worktree  # noqa: E402
 import orch  # noqa: E402  (parse_result, quotes_source: the same cite-or-drop rule as the pipeline)
 
 LETTERS = ("A", "B", "C")
@@ -97,17 +101,39 @@ def cmd_start(a):
         raise Refused("{} is not a git repository".format(repo))
     if not a.task.strip():
         raise Refused("the task is empty")
+    if a.base_branch and not a.worktree:
+        raise Refused("--base-branch only works with --worktree")
     base = "design_" + datetime.now().strftime("%Y%m%d_%H%M%S")
     did, n = base, 2
     while os.path.exists(os.path.join(root(), "runs", did)):
         did, n = "{}_{}".format(base, n), n + 1
     d = os.path.join(root(), "runs", did)
+    own = {}
+    if a.worktree:
+        start = a.base_branch or orch.default_branch(repo)
+        branch = "design/" + did[len("design_"):]
+        try:
+            path = worktree.create(repo, did, branch, start)
+        except worktree.WorktreeError as e:
+            raise Refused(str(e))
+        own = {"main_repo": repo, "branch": branch, "base": start}
+        repo = path
     for sub in ("canvas", "artboards"):
         os.makedirs(os.path.join(d, sub))
-    save({"id": did, "task": a.task.strip(), "repo": repo, "created": now(), "status": "exploring",
-          "canvas": None, "options": [], "chosen": None, "review": None, "brief": None})
-    emit({"id": did, "dir": "runs/" + did, "canvas_root": os.path.join(d, "canvas"),
-          "artboards_dir": os.path.join(d, "artboards")})
+    save(dict({"id": did, "task": a.task.strip(), "repo": repo, "created": now(), "status": "exploring",
+               "canvas": None, "options": [], "chosen": None, "review": None, "brief": None}, **own))
+    emit(dict({"id": did, "dir": "runs/" + did, "repo": repo, "canvas_root": os.path.join(d, "canvas"),
+               "artboards_dir": os.path.join(d, "artboards")}, **own))
+
+
+def restore(d):
+    """The design's worktree, put back if someone removed it. True when it had to be created."""
+    if not d.get("main_repo"):
+        return False
+    try:
+        return worktree.ensure(d["main_repo"], d["repo"], d["branch"])
+    except worktree.WorktreeError as e:
+        raise Refused(str(e))
 
 
 def cmd_canvas(a):
@@ -212,6 +238,9 @@ def cmd_commit(a):
         raise Refused("read these artboards back from the canvas into runs/{}/artboards/ first: {}".format(
             a.id, ", ".join(missing)))
     repo = d["repo"]
+    restore(d)
+    if d.get("main_repo") and worktree.has_commit_hooks(repo) and not os.path.isdir(os.path.join(repo, "node_modules")):
+        worktree.deps(repo, d["base"])       # a commit hook may need the repo's tools
     name = "{}_{}".format(datetime.now().strftime("%Y-%m-%d"), a.slug)
     rel_md, rel_dir = "docs/design/{}.md".format(name), "docs/design/{}".format(name)
     if os.path.exists(os.path.join(repo, rel_md)) and not (d.get("brief") or {}).get("path") == rel_md:
@@ -238,17 +267,28 @@ def cmd_commit(a):
     d["brief"] = {"path": rel_md, "folder": rel_dir, "commit": sha, "branch": branch, "at": now()}
     d["status"] = "done"
     save(d)
-    emit(dict(d["brief"], untouched_changes=bool(others)))
+    res = dict(d["brief"], untouched_changes=bool(others))
+    user_repo = d.get("main_repo") or repo
+    res["run_dev"] = '"Implement {}" --repo {}'.format(rel_md, user_repo)
+    if d.get("main_repo"):
+        res["run_dev"] += " --worktree --base-branch " + branch
+        kept = worktree.remove(user_repo, repo)
+        res["worktree"] = "kept at {}: {}".format(repo, kept) if kept else "removed; the branch stays"
+    emit(res)
 
 
 def cmd_show(a):
-    emit(load(a.id))
+    d = load(a.id)
+    if d["status"] != "done":
+        restore(d)
+    emit(d)
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="design.py", add_help=True)
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("start"); s.add_argument("--repo", required=True); s.add_argument("--task", required=True)
+    s.add_argument("--worktree", action="store_true"); s.add_argument("--base-branch")
     s = sub.add_parser("canvas"); s.add_argument("id"); s.add_argument("--slug", required=True)
     s.add_argument("--url", required=True); s.add_argument("--title", required=True)
     s = sub.add_parser("option"); s.add_argument("id"); s.add_argument("letter", choices=LETTERS)

@@ -59,3 +59,28 @@ def test_missing_state_is_usage_error(orch, make_repo):
     run_dir, repo = make_run(orch, make_repo)
     (run_dir / "state.md").unlink()
     assert orch.run("size-run.py", RUN, repo).returncode == 3
+
+
+def files(n):
+    c = load_fixture_json("contract.json")
+    c["files"] = [{"path": "src/f{}.ts".format(i), "action": "modify", "owner": "coder"} for i in range(n)]
+    return c
+
+
+def test_up_to_double_the_limit_is_small_but_reviewed(orch, make_repo):
+    _, repo = make_run(orch, make_repo, contract=files(6))
+    r = orch.run("size-run.py", RUN, repo)
+    assert r.returncode == 0
+    assert r.stdout.splitlines()[:2] == ["size: small", "review: keep"]
+
+
+def test_more_than_double_is_standard(orch, make_repo):
+    _, repo = make_run(orch, make_repo, contract=files(7))
+    assert orch.run("size-run.py", RUN, repo).returncode == 1
+
+
+def test_override_beats_the_reviewed_small_size(orch, make_repo):
+    run_dir, repo = make_run(orch, make_repo, contract=files(6), state="original_branch: main\nsize_override: small\n")
+    assert "review: keep" not in orch.run("size-run.py", RUN, repo).stdout
+    (run_dir / "state.md").write_text("original_branch: main\nsize_override: full\n")
+    assert orch.run("size-run.py", RUN, repo).returncode == 1

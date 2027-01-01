@@ -37,6 +37,8 @@ Show them to the user. Then follow the loop exactly as in `run-dev.md` ("The loo
 What `resume` does, so you can explain it (you don't do any of it yourself):
 - **Repo check.** It refuses a dirty tree in REPO (you get a `stop` saying so: the user commits or
   stashes, then resumes again), and checks out the run's branch if REPO is on another one.
+- **Own worktree.** A run started with `--worktree` resumes in it, with no flag needed; if the folder is
+  gone it is put back from the run's branch. "REPO" in the repo check is then that worktree.
 - **Archive.** Before a step rewrites an artifact, it copies or moves the old one to
   `runs/{RUN_ID}/archive/…_before_resume_{timestamp}`: `prd.md` for product, `plan.md` and
   `contract.json` for architect, `tests/` for tester, `code/` for coder, `render-review.md` for
@@ -75,6 +77,15 @@ What `resume` does, so you can explain it (you don't do any of it yourself):
   edited it, `--from architect`.
 - **Reviewer BLOCKED** (`pause_reason: reviewer-blocked`): a reviewer couldn't read an input; the
   stop message names it. Fix that, then resume from the step it names.
+
+- **Tester BLOCKED** (`pause_reason: tester-blocked`): the Tester was asked for something its rules
+  don't allow, e.g. a fix in a file the plan doesn't list. The stop message has its diagnosis and
+  the ways to continue. The choice is the user's; don't make the fix unasked.
+- **Protected tests** (`pause_reason: tests-protected`): the change breaks existing tests that one of the
+  plan's own checks says must not change. The stop message names the tests and the check; the user decides.
+- **The base branch has the fix** (`pause_reason: base-has-fix`): the failing tests were already
+  broken when the run started, and the original branch fixed them since. Once the user has merged it
+  into the run's branch, `--from sandbox`. No retry was used.
 
 ## Completion
 

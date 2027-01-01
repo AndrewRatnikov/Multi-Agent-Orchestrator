@@ -164,7 +164,42 @@ its `.claude/verify.json`), no user answers and no ADR-worthy decision make it *
 run skips the LLM Test-Reviewer and runs the Tester and Coder on Sonnet; every mechanical gate
 (contract checks, sandbox, Verify, render review) still runs. The first sign of trouble (any
 retry, a contract mismatch, a failed gate) escalates it to standard, and the skipped review
-runs then. `--size small|full` overrides the rules.
+runs then. `--size small|full` overrides the rules. A run that is over the file limit by at most
+double, with no other reason to be standard, is small too, but keeps the Test-Reviewer.
+
+**Work in a separate worktree** with `--worktree` (both `/run-dev` and `/run-design`). By default a run
+checks out its branch in your repo folder. With the flag it uses a second folder of the same repo,
+`<parent>/orchestrator-worktrees/<run id>/<repo name>`, so your checkout and its uncommitted changes
+stay as they are, and two runs can work on one repo at once. It starts from the default branch, or from
+`--base-branch <name>`. The worktree is removed when the run is done and kept when it stops.
+
+```
+/run-design "a stats page" --repo <path> --worktree
+/run-dev "Implement docs/design/<file>.md" --repo <path> --worktree --base-branch design/<time>
+```
+
+`/run-design` prints the second command for you: its brief is on that `design/…` branch, and the pull
+request of the run includes it.
+
+**A failing sandbox isn't always the run's fault.** When only tests the run didn't touch fail,
+`orch.py` runs the sandbox once more. If it passes, the test is flaky: the run goes on and the pull
+request lists it. If it fails again, the same command runs on the original branch: a failure that is
+there too goes on to Verify, which reports it as not checked, and one that the original branch has
+fixed since pauses the run and asks you to merge. None of these uses a retry. Anything `orch.py`
+can't name for certain goes to the Coder, as before.
+
+**Existing tests are copied for the Tester**, which edits the copies in place; one it leaves untouched goes
+back to it. When the change breaks an existing test the plan didn't list, `orch.py` adds that file to the
+contract, sends it to the Tester, has the Test-Reviewer check the new expectation, and lists it in the pull
+request. It adds existing test files only, and stops to ask when one of the plan's checks says the file must
+not change.
+
+**Tests are type-checked before the review**, with the repo's own typecheck step from `verify.json`.
+The errors are advice for the Test-Reviewer, since the code doesn't exist yet.
+
+**The Mac stays awake while a run works** (`caffeinate -i`, renewed at each step, two hours at most),
+and may sleep when the run stops or waits for you. Closing the lid still puts it to sleep.
+`ORCH_KEEP_AWAKE=0` turns this off.
 
 Decisions get written down where the code lives. The Architect reads the target repo's
 `docs/adr/` before planning (an accepted ADR binds it like a rule) and lists the plan's own
@@ -290,7 +325,7 @@ Full design rationale: [`agent-orchestrator-overview.md`](./agent-orchestrator-o
   commands/        # /run-design, /run-dev, /resume-dev, /verify-branch, /setup-render
   render-tools/    # pinned Playwright for render-capture.mjs (orchestrator side only)
   procedures/      # render-setup.md (used by /setup-render)
-  scripts/         # orch.py (the pipeline driver; tests in scripts/tests/), design.py (/run-design's bookkeeping), repo-digest.sh, check-contract.sh, check-paths.py, autofix.py, run-tests.sh, sandbox-timeout.py, verify.py, render-capture.mjs, render-config.py, run-usage.py, runtrace.py (trace.jsonl writer and run report), seed-code.py, coder-slices.py, commit-code.py, regen.py, review-delta.py, guard-writes.sh
+  scripts/         # orch.py (the pipeline driver; tests in scripts/tests/), design.py (/run-design's bookkeeping), repo-digest.sh, check-contract.sh, check-paths.py, autofix.py, run-tests.sh, sandbox-timeout.py, verify.py, render-capture.mjs, seed-tests.py, extend-contract.py (existing tests the plan missed), failures.py (names the failing tests), test-types.py (type-checks the tests), keep_awake.py, worktree.py (`--worktree`), render-config.py, run-usage.py, runtrace.py (trace.jsonl writer and run report), seed-code.py, coder-slices.py, commit-code.py, regen.py, review-delta.py, guard-writes.sh
 evals/             # agent behaviour evals: run.py, judge-prompt.md, fixtures/, scenarios/
 runs/              # one folder per run, excluded from git
 memory.md          # pipeline-level lessons only
