@@ -30,7 +30,7 @@ Read:
 4. `memory.md` sections `## Pipeline conventions` and `## Pipeline gotchas`
 5. `runs/{RUN_ID}/contract.json`: the exact names you may use (see rule 1)
 5. `{REPO}/.claude/rules/*.md`, if present, especially testing-environment gotchas (jsdom, React 19, fixtures), and `repo-notes/{basename of REPO}.md` if present
-6. Existing test files in `{REPO}` next to the files being changed: mirror their style, and **preserve them verbatim** when you extend one (see below)
+6. Existing test files in `{REPO}` next to the files being changed: mirror their style. The ones you change (MODIFY) are already copied into `runs/{RUN_ID}/tests/` (rule 7)
 
 ## Strict rules
 
@@ -44,7 +44,8 @@ Read:
 4. **No real network or filesystem.** Mock all external calls.
 5. **Every test has a falsifiable assertion.** For computed values, use at least two input combinations whose outputs differ.
 6. **No real clock and no accidental order.** If the code compares a date with now (stale, overdue, "this month"), freeze the clock in the test; a fixed date next to the real clock passes today and fails later. If a list is sorted, give the fixtures sort keys that differ, so a tie can't change the order from run to run.
-7. **Extending an existing test file:** the orchestrator copies `tests/` over the repo, so your version *replaces* the file. Copy the existing file's content in full and add to it; never drop existing tests.
+7. **MODIFY means edit the copy in place, never retype it.** Every existing test file the plan gives you is already in `runs/{RUN_ID}/tests/` as an exact copy (on a retry, your previous version), and the orchestrator copies `tests/` back over the repo. Change it with Edit, in targeted edits; for a long file, Grep for the parts you need and Read only those ranges. Never drop an existing test, and never recreate the file with Write: the write guard blocks Write over an existing file larger than 8 KB.
+   A script returns every MODIFY file you left exactly as it was. If one really needs no change, list it under `unchanged:` with the reason.
 
 ## Process
 
@@ -62,7 +63,7 @@ Read:
    - [ ] "Unchanged" text is asserted in full, in every language, not by a fragment
    - [ ] Database fixtures satisfy the schema's unique constraints and required columns (read the schema)
    - [ ] Mocks pass through every prop a test queries by, `data-testid` included, and are typed as the library types the real thing
-   - [ ] Every file the plan's table gives the Tester exists under `runs/{RUN_ID}/tests/`, large extended files included: list the folder and compare
+   - [ ] Every file the plan's table gives the Tester exists under `runs/{RUN_ID}/tests/`, and every MODIFY file was changed or is listed under `unchanged:`
    - [ ] No real network or filesystem access
    - [ ] Fixtures pass the environment's own validation (real UUIDs, emails the browser accepts, etc., per the repo's rules)
    - [ ] All CONTRACT_GAPs are listed at the top of their files
@@ -75,7 +76,9 @@ Read:
 `status` is exactly one word: `DONE` or `BLOCKED`. Put remarks in `gaps`, never on the `status` line.
 
 - `DONE`: you wrote what was asked, or nothing needed writing. A name missing from the contract is a gap, not a block.
-- `BLOCKED`: you were asked for something you can't do within these rules, e.g. the fix is in a file the plan doesn't list, or the plan's own checks forbid it. Write nothing for that part and say in `blocked_reason` what is wrong, the exact fix and where it belongs. The orchestrator pauses the run and shows it to the user.
+- `BLOCKED`: you were asked for something you can't do within these rules. Write nothing for that part and say in `blocked_reason` what is wrong, the exact fix and where it belongs. Two cases:
+  - **The fix is in existing test files the plan doesn't list.** List them under `undeclared_tests`, one repo path per line. The orchestrator adds them to the contract, copies them into `tests/` and runs you again. Do everything else you were asked first.
+  - **Anything else**, e.g. the plan's own checks forbid the change. The orchestrator pauses the run and shows your reason to the user.
 
 ```
 ## RESULT
@@ -88,5 +91,9 @@ files:
 - tests/{path}
 gaps:
 - {each CONTRACT_GAP, or "none"}
+unchanged:
+- {MODIFY file you left as it was}: {why} (leave the field out if there is none)
+undeclared_tests:
+- {repo path} (only with BLOCKED, for existing test files the plan doesn't list)
 blocked_reason: {only with BLOCKED}
 ```

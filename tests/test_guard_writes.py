@@ -160,7 +160,7 @@ def test_generated_file_blocked(guard):
     (8001, "Write", "coder", 2),
     (8000, "Write", "coder", 0),     # limit is "larger than 8000"
     (8001, "Edit", "coder", 0),      # targeted edits are the point
-    (8001, "Write", "tester", 0),    # only the Coder rewrites seeded files
+    (8001, "Write", "tester", 2),    # the existing tests it extends are seeded too
 ])
 def test_write_over_large_existing_file(guard, size, tool, role, expected):
     folder = "code" if role == "coder" else "tests"

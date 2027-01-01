@@ -209,6 +209,11 @@ Rules:
   `action` (`create` = doesn't exist yet, `modify` = exists, `delete` = exists and this run
   removes it) and `owner` (`tester` for test files and test-only fixtures, `coder` for
   everything else).
+- **Existing tests this change breaks** are tester-owned `modify` rows. Find them before you finish: for every
+  user-facing text you rename, every check or limit you add, and every component that starts rendering somewhere
+  new, Grep the repo's test files (`*.test.*`, `*.spec.*`, e2e) for the old text, for inputs that now fail, and for
+  fixtures missing a field the component reads. The orchestrator copies these files for the Tester; never plan a
+  copy step.
 - **Deleting a file**: give it `action: "delete"`. Nobody writes it: the orchestrator removes a
   tester-owned delete in the tests commit and a coder-owned delete in the planned commit that
   lists it (put coder-owned deletes in `commits` like any other coder file, e.g.
@@ -294,6 +299,7 @@ python3 .claude/scripts/check-contract.py "{RUN_ID}" "{REPO}" validate
 - [ ] The contract names every selector, export, prop and path a test will need
 - [ ] Every PRD acceptance criterion appears in the coverage table
 - [ ] `contract.json` lists the same files as the Files changed table, and every testid, export and new package the plan mentions; `check-contract.py … validate` is clean
+- [ ] You searched the existing tests for what this change breaks (old texts, inputs that now fail, pages that render a changed component), and each hit is a tester-owned `modify` row
 - [ ] `commits` groups every coder-owned file into logical, reviewable commits in build order, with `type(scope): summary` messages
 - [ ] If any coder-owned file is a UI file: `render_targets` has one target per route **and per data state** the change affects (every route that renders a changed component; every branch such as "no data" / "has data" / "over limit"), each with a real fixture and a declared `ready` testid, and plan.md's `## Render targets` matches. Or, only when nothing visible changes, `render_targets_none_reason` says why
 - [ ] Path aliases match the workspace member's tsconfig

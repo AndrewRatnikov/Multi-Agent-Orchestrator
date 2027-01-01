@@ -1905,3 +1905,114 @@ def test_partial_drop_of_findings_is_said(tmp_path):
     r2 = R()
     orch.drop_uncited(r2, "prd-review", ["bad"], lambda f: False)
     assert r2.said == []  # dropping every finding triggers the citation retry instead
+
+
+# ── existing tests: copied for the Tester, or missed by the plan ──────────────
+
+def _blocked(extra):
+    return lambda inst: "## RESULT\nstatus: BLOCKED\nfiles:\n- none\ngaps:\n- none\n" + extra
+
+
+def test_seeding_runs_before_every_tester_pass(env):
+    env.fake.on("check-paths.py:tests", (1, "MISSING_FILE x"), (0, "OK"))
+    assert env.drive(env.start())["status"] == "done"
+    order = [c[0] for c in env.fake.calls if c[0] in ("seed-tests.py", "check-paths.py") and "code" not in c]
+    assert order == ["seed-tests.py", "check-paths.py", "seed-tests.py", "check-paths.py", "seed-tests.py"]
+
+
+def _seed(env, *checks):
+    """seed-tests.py: copying says nothing; `check` gives these results in order, then ok."""
+    queue = list(checks)
+    env.fake.on("seed-tests.py", lambda a: (queue.pop(0) if queue else (0, "")) if a[-1] == "check" else (0, ""))
+
+
+def test_an_untouched_copy_goes_back_to_the_tester(env):
+    _seed(env, (1, "UNCHANGED src/old.test.ts"))
+    assert env.drive(env.start())["status"] == "done"
+    t = [i for i in env.spawned if i["stage"] == "tester"]
+    assert len(t) == 2 and "- src/old.test.ts" in t[1]["prompt"] and "`{path}: {why}`" in t[1]["prompt"]
+
+
+def test_an_untouched_copy_with_a_reason_is_accepted(env):
+    _seed(env, (1, "UNCHANGED src/old.test.ts"))
+    env.responders["tester"] = lambda i: env.agents.tester(i) + "unchanged:\n- src/old.test.ts: already covers it\n"
+    assert env.drive(env.start())["status"] == "done"
+    assert len([i for i in env.spawned if i["stage"] == "tester"]) == 1
+    assert "left unchanged on purpose" in env.report()
+
+
+def test_tester_blocked_on_missed_tests_goes_on_by_itself(env):
+    env.fake.on("extend-contract.py", (0, "ADDED src/missed.test.ts"))
+    answers = [_blocked("undeclared_tests:\n- src/missed.test.ts\nblocked_reason: change 'short' on line 101\n"),
+               env.agents.tester]
+    env.responders["tester"] = lambda inst: answers.pop(0)(inst)
+    inst = env.drive(env.start())
+    assert inst["status"] == "done", inst
+    t = [i for i in env.spawned if i["stage"] == "tester"]
+    assert len(t) == 2 and "src/missed.test.ts" in t[1]["prompt"] and "change 'short' on line 101" in t[1]["prompt"]
+    rev = [i for i in env.spawned if i["stage"] == "test-reviewer"]
+    assert "EXISTING_TESTS_ADDED" in rev[0]["prompt"]
+    assert "Existing test the plan didn't list" in inst["message"] and "src/missed.test.ts" in inst["message"]
+
+
+def test_tester_blocked_forever_stops(env):
+    env.fake.on("extend-contract.py", (0, "ADDED a.test.ts"))
+    env.responders["tester"] = _blocked("undeclared_tests:\n- a.test.ts\nblocked_reason: x\n")
+    assert env.drive(env.start())["status"] == "paused"
+    assert len([i for i in env.spawned if i["stage"] == "tester"]) == 3
+
+
+def test_protected_tests_stop_for_a_person(env):
+    env.fake.on("extend-contract.py", (4, "PROTECTED src/melt.spec.ts: git diff --quiet ..."))
+    env.responders["tester"] = _blocked("undeclared_tests:\n- src/melt.spec.ts\n")
+    inst = env.drive(env.start())
+    assert inst["status"] == "paused" and "src/melt.spec.ts: git diff" in inst["message"]
+    assert env.state()["pause_reason"] == "tests-protected"
+
+
+def _slices(env, n=3):
+    def plan(args):
+        (env.root / "runs" / args[1] / "coder-slices.json").write_text(
+            json.dumps({"slices": [{"label": "s{}".format(i)} for i in range(n)]}))
+        return 0, "{} slices".format(n)
+    env.fake.on("coder-slices.py:plan", plan)
+
+
+def test_mismatch_adds_missed_tests_and_keeps_finished_slices(env):
+    _slices(env)
+    env.fake.on("extend-contract.py", (0, "ADDED src/missed.test.ts"))
+    wrong = ("## RESULT\nstatus: CONTRACT_MISMATCH\nfix_in: tests\ndetail: the fixture has no material\n"
+             "recommendation: add it\nundeclared_tests:\n- src/missed.test.ts\ndeviations:\n- uses a map: faster\n")
+    seen = []
+
+    def coder(inst):
+        seen.append(inst["prompt"])
+        return wrong if len(seen) == 2 else env.agents.coder(inst)
+    env.responders["coder"] = coder
+    assert env.drive(env.start())["status"] == "done"
+    assert [p.split("NOTE: SLICE ")[1][:3] for p in seen] == ["1/3", "2/3", "2/3", "3/3"]
+    assert "don't start over" in seen[2] and "don't start over" not in seen[3]
+    t = [i for i in env.spawned if i["stage"] == "tester"]
+    assert "src/missed.test.ts" in t[1]["prompt"] and "add it" in t[1]["prompt"]
+    assert "uses a map: faster" in (env.root / "runs" / env.id / "deviations.md").read_text()
+    sent = (env.root / "runs" / env.id / "undeclared-tests.txt").read_text()
+    assert sent == "src/missed.test.ts\n"            # the explicit list wins over files the prose mentions
+
+
+def test_finished_slices_are_dropped_when_the_plan_changes(env):
+    _slices(env)
+    answers = [env.agents.coder, lambda i: "## RESULT\nstatus: CONTRACT_MISMATCH\nfix_in: contract\ndetail: x\n"]
+    env.responders["coder"] = lambda i: answers.pop(0)(i)
+    assert env.drive(env.start())["status"] == "paused"
+    env.responders["coder"] = env.agents.coder
+    inst = env.drive(env.cmd("resume", env.id, "--from", "architect"), until=spawn_of("coder"))
+    assert "SLICE 1/3" in inst["prompt"]
+
+
+def test_final_message_and_pr_table_show_the_end_state(env, tmp_path, monkeypatch):
+    _origin(env, tmp_path)
+    monkeypatch.setattr(orch, "gh", FakeGh())
+    inst = env.drive(env.start("--worktree"))
+    assert "in {} —".format(env.repo) in inst["message"] and "orchestrator-worktrees" not in inst["message"]
+    total = next(l for l in (env.root / "runs" / env.id / "pr.md").read_text().splitlines() if "**Total**" in l)
+    assert total.endswith("| done |")

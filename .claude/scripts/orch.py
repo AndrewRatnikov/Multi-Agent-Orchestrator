@@ -1561,6 +1561,13 @@ def ph_tester(r):
         r.set(step="test-reviewer", last_artifact=r.rel("tests") + "/")
         r.st["phase"] = "tester.paths"
         return None
+    code, out = r.call("seed-tests.py", r.id, r.repo)
+    if code == 3:
+        r.report("[seed-tests] ERROR — {}".format(out))
+        return r.stop("The contract marks test files as `modify` that aren't in the repo:\n\n{}\n\nFix contract.json and "
+                      "plan.md, or `/resume-dev {} --from architect`.".format(out, r.id), "failed", "contract-disputed")
+    if out.strip():
+        r.report(out.strip())
     model, effort = r.spawn_opts("tester")
     return r.spawn("tester", feedback=r.take_feedback("tester"), model=model, effort=effort)
 
@@ -1573,6 +1580,22 @@ def res_tester(r, res):
     if res["status"] == "BLOCKED":
         why = as_text(res.get("blocked_reason")).strip() or "\n".join("- " + g for g in gaps) or "no reason given"
         r.report("[tester] BLOCKED — {}".format(why))
+        named = as_list(res.get("undeclared_tests")) or gaps
+        if r.ctx.get("tester_extends", 0) < CAP:
+            added, stop = extend_contract(r, "\n".join(named))
+            if stop:
+                return stop
+            if added:
+                r.ctx["tester_extends"] = r.ctx.get("tester_extends", 0) + 1
+                fb = (r.ctx.get("last_feedback", {}).get("tester") or "").rstrip()
+                r.ctx.setdefault("feedback", {})["tester"] = (fb + "\n\n" if fb else "") + (
+                    "You stopped because these existing test files weren't in the plan. They are now, and they are "
+                    "copied into tests/: edit them there and finish the rest. Your other files are kept.\n{}\n\nWhat you "
+                    "reported:\n{}".format("\n".join("- " + f for f in added), why))
+                r.ctx["review_note"] = EXTENDED_NOTE
+                r.set(step="tester")
+                r.st["phase"] = "tester"
+                return None
         r.set(step="tester")
         return r.stop("The Tester can't do what it was asked without breaking a rule of the run:\n\n{}\n\nDecide how "
                       "to fix the cause (its full report: runs/{}/results/tester-{}.md). If the plan or contract must "
@@ -1582,6 +1605,10 @@ def res_tester(r, res):
                           why, r.id, r.ctx.get("spawns", {}).get("tester", 1), r.id, r.st["original_branch"],
                           r.st["original_branch"], r.st["target_branch"], r.repo, r.id), "paused", "tester-blocked")
     r.ctx["tester_gaps"] = gaps
+    kept = as_list(res.get("unchanged"))
+    if kept:
+        r.ctx["tester_unchanged"] = (r.ctx.get("tester_unchanged") or []) + kept
+        r.report("[tester] left unchanged on purpose:\n" + "\n".join("- " + k for k in kept))
     r.report("[tester] DONE — {} test files, {} cases, {} contract gaps\n{}".format(
         res.get("test_files", "?"), res.get("test_cases", "?"), res.get("contract_gaps", len(gaps)),
         "\n".join("- " + f for f in as_list(res.get("files")))).rstrip())
@@ -1595,9 +1622,55 @@ def res_tester(r, res):
     r.st["phase"] = "tester.paths"
 
 
+EXTENDED_NOTE = ("EXISTING_TESTS_ADDED: this pass changes existing tests the plan didn't list, because the change breaks "
+                 "them. For each, check that the new expectation follows from prd.md or plan.md. FAIL it (C3) if it "
+                 "hides a regression: an assertion dropped or loosened so that broken code passes.")
+
+
+def extend_contract(r, text):
+    """Add the existing, undeclared test files `text` names to the contract. Returns (added files, stop or None)."""
+    if not text.strip():
+        return [], None
+    write(r.path("undeclared-tests.txt"), text + "\n")
+    r.archive("contract.json", "contract_before_extend.json")
+    r.archive("plan.md", "plan_before_extend.md")
+    code, out = r.call("extend-contract.py", r.id, r.repo, r.path("undeclared-tests.txt"))
+    if code == 4:
+        r.report("[contract] existing tests NOT added, the plan protects them:\n{}".format(out.strip()))
+        return [], r.stop("This change breaks existing tests that the plan says must not change:\n\n{}\n\nDecide which is "
+                          "right. If the tests were already wrong, fix them on `{}` in their own PR, merge that into `{}` in "
+                          "{}, then `/resume-dev {} --from sandbox` (or `--from tester` if the code isn't written). If the "
+                          "plan is too strict, `--from architect`.".format(
+                              out.strip(), r.st["original_branch"], r.st["target_branch"], r.repo, r.id),
+                          "paused", "tests-protected")
+    if code == 3:
+        r.report("[contract] could not add existing tests: {}".format(out.strip()))
+    added = [l.split(" ", 1)[1] for l in out.splitlines() if l.startswith("ADDED ")] if code == 0 else []
+    if added:
+        r.ctx["extended_tests"] = (r.ctx.get("extended_tests") or []) + added
+        r.report("[contract] added existing test(s) the plan missed, for the Tester to change:\n" +
+                 "\n".join("- " + f for f in added))
+        r.say("This change breaks existing tests the plan didn't list. Added to the contract for the Tester; the test "
+              "review checks each change:\n" + "\n".join("- " + f for f in added))
+    return added, None
+
+
 def ph_tester_paths(r):
     code, out = r.call("check-paths.py", r.id, "tests", "--prune")
     if code == 0:
+        code, out = r.call("seed-tests.py", r.id, r.repo, "check")
+        known = (r.ctx.get("tester_unchanged") or []) + (r.ctx.get("extended_tests") or [])
+        skipped = [l.split(" ", 1)[1] for l in out.splitlines() if l.startswith("UNCHANGED ")
+                   and not any(k == l.split(" ", 1)[1] or k.startswith(l.split(" ", 1)[1] + ":") for k in known)]
+        if code == 1 and skipped:
+            files = "\n".join("- " + f for f in skipped)
+            return r.to_tester("[seed-tests] FAIL — {} file(s) the plan changes are still as they were, returning to "
+                               "Tester ({{retry}})\n\n{}".format(len(skipped), files),
+                               "The plan marks these existing test files as MODIFY, but they are exactly what they were "
+                               "before the run. Make the changes the plan describes, with Edit. If one really needs no "
+                               "change, list it under `unchanged:` in your RESULT as `{{path}}: {{why}}`.\n{}".format(files),
+                               "Unchanged test files", "The Tester skipped {} file(s). Retrying (attempt {{n}}/2)...".format(
+                                   len(skipped)), escalate_why="the Tester skipped test files the plan changes")
         r.st["phase"] = "tester.commit"
         return None
     if code == 3:
@@ -1832,14 +1905,22 @@ def after_review_pass(r):
 
 # ── Stage 5: coder ────────────────────────────────────────────────────────────
 
+def coder_files(r):
+    return sorted(f["path"] for f in contract_json(r).get("files") or []
+                  if isinstance(f, dict) and f.get("owner") == "coder" and f.get("path"))
+
+
 def ph_coder_enter(r):
     # A fresh entry once code is committed is a fix pass (the render-review rule:
     # retry_count 1, so commits are `fix:` commits and 5b/6 keep one retry).
     r.st["retry_count"] = 1 if r.ctx.get("code_committed") else 0
     if r.ctx.get("code_committed"):
         r.ctx.setdefault("fix_reason", "address review findings")
-    else:  # a new first pass (e.g. after a resume from architect): slice it afresh
+    elif not (r.ctx.get("slices") and r.st["coder_slices_done"] and r.ctx.get("slice_files") == coder_files(r)):
+        # a new first pass (e.g. after a resume from architect): slice it afresh. After a detour that only
+        # changed tests, the finished slices stand and the pass goes on where it stopped.
         r.ctx.pop("slices", None)
+        r.ctx.pop("slice_repeat", None)
         r.st["coder_slices_done"] = 0
     r.st["phase"] = "coder"
 
@@ -1926,6 +2007,7 @@ def ph_coder(r):
         if code == 0:
             data = json.loads(read(r.path("coder-slices.json")))
             r.ctx["slices"] = {"n": len(data["slices"]), "labels": [s.get("label", "") for s in data["slices"]]}
+            r.ctx["slice_files"] = coder_files(r)
         elif code == 3:
             r.report("[coder-slices] ERROR — {} (running a single pass)".format(out.strip()))
     if first and r.ctx.get("slices") and r.st["coder_slices_done"] < r.ctx["slices"]["n"]:
@@ -1942,9 +2024,12 @@ def ph_coder_slice(r):
     k = r.st["coder_slices_done"] + 1
     r.call("coder-slices.py", "set", r.id, str(k))
     r.ctx["coder_mode"] = "slice"
+    again = (" An earlier pass of this slice stopped because of tests that are fixed now. Its files are in code/ and its "
+             "deviations are recorded: check them against the changed tests and finish, don't start over."
+             if r.ctx.pop("slice_repeat", None) == k else "")
     return r.spawn("coder", model=r.model_for("coder"),
-                   note="SLICE {}/{} ({}): implement only this slice's files; see runs/{}/coder-slices.json."
-                   .format(k, s["n"], s["labels"][k - 1], r.id))
+                   note="SLICE {}/{} ({}): implement only this slice's files; see runs/{}/coder-slices.json.{}"
+                   .format(k, s["n"], s["labels"][k - 1], r.id, again))
 
 
 def append_deviations(r, devs, heading):
@@ -1963,6 +2048,11 @@ def res_coder(r, res):
         r.call("coder-slices.py", "set", r.id, "0")
         r.escalate("coder", "the Coder returned CONTRACT_MISMATCH")
         detail, reco = as_text(res.get("detail")), as_text(res.get("recommendation"))
+        if mode == "slice":
+            k = r.st["coder_slices_done"] + 1
+            r.ctx["slice_repeat"] = k
+            append_deviations(r, as_list(res.get("deviations")),
+                              "## Coder pass 0, slice {}/{} (stopped on a mismatch)".format(k, r.ctx["slices"]["n"]))
         fix_in = mismatch_fix_in(res)
         r.report("[coder] CONTRACT_MISMATCH (fix in: {}) — {}\nrecommendation: {}".format(fix_in, detail, reco))
         fb = ("The Coder reported a CONTRACT_MISMATCH: these tests contradict plan.md / the Interface Contract. "
@@ -1978,9 +2068,16 @@ def res_coder(r, res):
                                  "fixes, so a person should look first.".format(n))
         # The tests are the defect: back to the Tester with the Coder's findings, then the gates and a
         # (delta) review, then the Coder again. Code not yet committed stays in code/ for the next pass.
+        added, stop = extend_contract(r, "\n".join(as_list(res.get("undeclared_tests")) or [detail]))
+        if stop:
+            return stop
+        if added:
+            fb += "\n\nThese existing tests were not in the plan. They are now, and they are copied into tests/; edit " \
+                  "them there:\n" + "\n".join("- " + f for f in added)
+            r.ctx["last_feedback"]["tester"] = fb
         r.ctx["mismatch_to_tester"] = n + 1
         r.ctx["review_skipped"] = False
-        r.ctx["review_note"] = MISMATCH_TESTER_NOTE
+        r.ctx["review_note"] = MISMATCH_TESTER_NOTE + ("\n" + EXTENDED_NOTE if added else "")
         r.report("[coder] returning to Tester to fix the tests the Coder named (mismatch fix {}/{})".format(n + 1, CAP))
         r.set(step="tester")
         r.apply({"rc": max(r.st["retry_count"], 1), "archive": [("tests", "tests_mismatch_v{}".format(n + 1))],
@@ -2536,7 +2633,7 @@ def ph_done(r):
             "✓ Pipeline complete, but **not everything was verified** (see below). Tests passed.")
     msg = [head, "",
            "**Run:** " + r.id,
-           "**Branch:** `{}` in {} — {{COMMITS}}".format(br, repo), "",
+           "**Branch:** `{}` in {} — {{COMMITS}}".format(br, r.main_repo), "",
            "**Pull request:** {PR}", "",
            ("The run worked in its own worktree; your checkout in {} was not touched. Everything the pipeline did is "
             "committed on `{}`.{{WORKTREE}}".format(r.main_repo, br) if st.get("main_repo") else
@@ -2604,7 +2701,7 @@ def pr_body(r, draft_reasons):
     if ctx.get("final_checklist"):
         parts += ["## Before you merge", ""] + ["- [ ] " + c for c in ctx["final_checklist"]] + [""]
     parts += ["## ADRs", "", ctx.get("adr_outcome") or "none", ""]
-    parts += runtrace.pr_section(r.path(runtrace.TRACE_NAME)) or []
+    parts += runtrace.pr_section(r.path(runtrace.TRACE_NAME), "done") or []
     parts += ["## Commits", "", log, "",
               "---", "Opened by the AI Orchestrator (run `{}`), after its tests, Verify and reviews passed. "
               "Nothing was merged; that is your call.".format(r.id)]
@@ -2779,6 +2876,8 @@ def handoff_checklist(r, vmd, ref, orig):
     m = re.search(r"manual[^\n]*\n((?:\s*[-*] .*\n?)+)", ver, re.I)
     if m:
         items += ["Manual check: " + l.strip()[2:] for l in m.group(1).splitlines() if l.strip()]
+    items += ["Existing test the plan didn't list, changed because this work broke it; check the new expectation: " + t
+              for t in r.ctx.get("extended_tests") or []]
     items += ["Flaky test (failed once in the sandbox, then passed with nothing changed): " + t
               for t in r.ctx.get("flaky_tests") or []]
     items += ["Render note: " + n for n in r.ctx.get("render_notes", [])]
@@ -3064,6 +3163,9 @@ def cmd_resume(a):
     needs_review = False
     if trouble and frm in ("tester", "test-reviewer", "coder"):
         needs_review = r.escalate(frm, "resumed from {} after {}".format(frm, prev_reason or prev_status))
+    if frm in ("product", "prd-review", "architect"):
+        for k in ("slices", "slice_files", "slice_repeat", "tester_unchanged", "extended_tests", "tester_extends"):
+            ctx.pop(k, None)                # a new plan: nothing of the old one's contract carries over
     if frm == "architect":
         st["architect_retries"] = 0
     if frm in ("tester", "test-reviewer"):

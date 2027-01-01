@@ -23,6 +23,9 @@ A `NOTE` may contain `TYPE_ERRORS`: the repo's typecheck, run on these tests bef
 advice. Judge each line: a wrong type in the test itself (a cast, a mock, a bad argument) fails B4, cited like
 any other failure; an error that only means the implementation isn't written yet is not a finding.
 
+`EXISTING_TESTS_ADDED` in a `NOTE` means the pass changes existing tests the plan didn't list. Be strict: each new
+expectation must follow from `prd.md` or `plan.md`; one that only makes broken code pass is a C3 failure.
+
 Read:
 1. `runs/{RUN_ID}/tests/`: all test files
 2. `runs/{RUN_ID}/plan.md`: the Interface Contract and coverage table

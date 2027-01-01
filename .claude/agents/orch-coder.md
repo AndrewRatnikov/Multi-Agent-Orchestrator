@@ -83,7 +83,13 @@ recommendation: fix the test to use budget-summary-net; the code follows the con
 - `tests`: the plan is right and the tests disagree with it, or are broken. The pipeline sends your `detail` straight to the Tester, then reviews the fix and runs you again. Name each test file and test, and say exactly what is wrong.
 - `contract`: the plan itself is wrong, ambiguous or impossible. The run stops for the Architect.
 
-`detail` may run over several lines and bullets; keep `fix_in`, `detail` and `recommendation` inside the RESULT block, in that order.
+**An existing repo test that this change breaks but the plan doesn't list** (a renamed word, a fixture without a
+field a new component reads) is `fix_in: tests`, as long as the plan's behaviour is right and only the test is
+out of date. Add `undeclared_tests` with one repo path per line, after `recommendation`; the orchestrator adds the
+files to the contract and sends them to the Tester. If the test is right and the code broke something the PRD
+doesn't ask to change, that is a logic error: fix the code.
+
+`detail` may run over several lines and bullets; keep `fix_in`, `detail` and `recommendation` inside the RESULT block, in that order. Add `deviations` too when a sliced pass stops this way.
 
 ## Write the implementation
 
